@@ -1,0 +1,37 @@
+[project]
+name = "credit-risk-explainer"
+version = "0.1.0"
+description = "Probability-of-default model on the Home Credit data, with an LLM explanation layer (MCP) and a faithfulness eval"
+readme = "README.md"
+authors = [
+    { name = "Andrew", email = "ahdriy1995@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb>=2.0.1",
+    "lightgbm>=4.7.0",
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+    "pandas>=3.1.1",
+    "pyarrow>=26.0.1",
+    "python-dotenv>=1.2.4",
+    "scikit-learn>=1.9.1",
+    "shap>=0.54.1",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.8,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "credit_risk"
+
+[tool.pytest]
+testpaths = ["tests"]
+addopts = ["-ra"]
+
+[dependency-groups]
+dev = [
+    "jupyter>=1.1.1",
+    "pytest>=9.2.0",
+]
