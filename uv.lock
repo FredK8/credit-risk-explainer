@@ -521,6 +521,7 @@ dependencies = [
 dev = [
     { name = "jupyter" },
     { name = "pytest" },
+    { name = "scipy" },
 ]
 
 [package.metadata]
@@ -540,6 +541,7 @@ requires-dist = [
 dev = [
     { name = "jupyter", specifier = ">=1.1.1" },
     { name = "pytest", specifier = ">=9.2.0" },
+    { name = "scipy", specifier = ">=1.18.1" },
 ]
 
 [[package]]

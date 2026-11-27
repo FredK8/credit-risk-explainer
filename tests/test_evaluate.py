@@ -1,0 +1,326 @@
+"""Tests for credit_risk.evaluate on toy data with answers known by hand.
+
+The figure tests run on the non-interactive Agg backend and check that a PNG file is written,
+not what it looks like.
+"""
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Literal
+
+import matplotlib
+import numpy as np
+import numpy.typing as npt
+import pandas as pd
+import pytest
+from scipy.stats import ks_2samp
+
+from credit_risk.evaluate import (
+    _cumulative_shares,
+    brier,
+    cutoff_table,
+    gini,
+    ks_statistic,
+    plot_ks,
+    plot_reliability_curve,
+    pr_auc,
+    roc_auc,
+)
+
+# Non-interactive backend for the whole module, so no window can open, also on a desktop.
+# The plot helpers never use pyplot; this guards against a future change that would.
+matplotlib.use("Agg")
+
+Metric = Callable[[npt.ArrayLike, npt.ArrayLike], float]  # the metrics' own parameter types
+
+Y = [0, 0, 1, 1]
+PERFECT = [0.1, 0.2, 0.8, 0.9]  # every default scores above every non-default
+REVERSED = [0.9, 0.8, 0.2, 0.1]  # every default scores below every non-default
+CONSTANT = [0.5, 0.5, 0.5, 0.5]  # no ranking information at all
+
+# Mixed example, worked out by hand:
+# AUC: 3 of the 4 (default, non-default) pairs are ordered correctly -> 0.75, so Gini = 0.5.
+# KS: at threshold 0.9, TPR = 0.5 and FPR = 0, the largest gap -> 0.5.
+# AP: precision 1/1 at the first default and 2/3 at the second -> (1 + 2/3) / 2 = 5/6.
+MIXED_Y = [1, 0, 1, 0]
+MIXED_SCORES = [0.9, 0.8, 0.7, 0.1]
+
+
+@pytest.mark.parametrize(
+    ("metric", "scores", "expected"),
+    [
+        pytest.param(roc_auc, PERFECT, 1.0, id="auc-perfect"),
+        pytest.param(gini, PERFECT, 1.0, id="gini-perfect"),
+        pytest.param(ks_statistic, PERFECT, 1.0, id="ks-perfect"),
+        pytest.param(pr_auc, PERFECT, 1.0, id="pr_auc-perfect"),
+        pytest.param(roc_auc, REVERSED, 0.0, id="auc-reversed"),
+        pytest.param(gini, REVERSED, -1.0, id="gini-reversed"),
+        pytest.param(ks_statistic, REVERSED, 1.0, id="ks-reversed-absolute"),
+        pytest.param(roc_auc, CONSTANT, 0.5, id="auc-constant"),
+        pytest.param(gini, CONSTANT, 0.0, id="gini-constant"),
+        pytest.param(ks_statistic, CONSTANT, 0.0, id="ks-constant"),
+        pytest.param(pr_auc, CONSTANT, 0.5, id="pr_auc-constant-equals-default-share"),
+    ],
+)
+def test_ranking_metrics_on_reference_scores(
+    metric: Metric, scores: list[float], expected: float
+) -> None:
+    assert metric(Y, scores) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("metric", "expected"),
+    [
+        pytest.param(roc_auc, 0.75, id="auc"),
+        pytest.param(gini, 0.5, id="gini"),
+        pytest.param(ks_statistic, 0.5, id="ks"),
+        pytest.param(pr_auc, 5 / 6, id="pr_auc"),
+    ],
+)
+def test_ranking_metrics_on_the_mixed_example(metric: Metric, expected: float) -> None:
+    assert metric(MIXED_Y, MIXED_SCORES) == pytest.approx(expected)
+
+
+def test_ks_matches_scipy_two_sample_ks() -> None:
+    rng = np.random.default_rng(42)
+    y = rng.integers(0, 2, size=200)
+    scores = rng.normal(loc=0.8 * y, scale=1.0)
+    expected = ks_2samp(scores[y == 1], scores[y == 0]).statistic
+    assert ks_statistic(y, scores) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("y_true", "proba", "expected"),
+    [
+        # (0.1^2 + 0.2^2 + 0.4^2 + 0.5^2) / 4 = (0.01 + 0.04 + 0.16 + 0.25) / 4
+        pytest.param([1, 0, 1, 0], [0.9, 0.2, 0.6, 0.5], 0.115, id="hand-computed"),
+        pytest.param([1, 0, 1, 0], [1.0, 0.0, 1.0, 0.0], 0.0, id="perfect"),
+        # Brier needs no second class: (0.1^2 + 0.3^2) / 2
+        pytest.param([0, 0], [0.1, 0.3], 0.05, id="one-class"),
+    ],
+)
+def test_brier(y_true: list[int], proba: list[float], expected: float) -> None:
+    assert brier(y_true, proba) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("metric", [roc_auc, gini, ks_statistic, pr_auc])
+def test_ranking_metrics_need_both_classes(metric: Metric) -> None:
+    with pytest.raises(ValueError, match="both classes"):
+        metric([1, 1, 1], [0.2, 0.5, 0.9])
+
+
+@pytest.mark.parametrize(
+    ("y_true", "scores", "message"),
+    [
+        pytest.param([0, 2], [0.1, 0.9], "only 0 and 1", id="label-2"),
+        pytest.param([0, 1, 1], [0.1, 0.9], "same non-zero length", id="length-mismatch"),
+        pytest.param([], [], "same non-zero length", id="empty"),
+        pytest.param([0, 1], [0.1, float("nan")], "finite", id="nan-score"),
+    ],
+)
+def test_invalid_inputs_raise(y_true: list[int], scores: list[float], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        roc_auc(y_true, scores)
+
+
+def test_brier_rejects_probabilities_outside_0_1() -> None:
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        brier([0, 1], [0.2, 1.2])
+
+
+def test_metrics_return_python_floats() -> None:
+    for metric in (roc_auc, gini, ks_statistic, pr_auc, brier):
+        assert type(metric(MIXED_Y, MIXED_SCORES)) is float
+
+
+# Cutoff table. Hand-computed example: 10 applicants, 4 of them defaulters (PD 0.07, 0.16,
+# 0.22 and 0.40). Approval needs PD < cutoff, so the applicant at exactly 0.10 is rejected at
+# the 0.10 cutoff.
+CUTOFF_Y = [0, 0, 1, 0, 0, 1, 0, 1, 0, 1]
+CUTOFF_PD = [0.02, 0.04, 0.07, 0.10, 0.12, 0.16, 0.18, 0.22, 0.27, 0.40]
+
+
+def test_cutoff_table_on_the_hand_computed_example() -> None:
+    # cutoff  approved PDs        approved  defaults among them  defaulters rejected
+    # 0.05    0.02 0.04           2 of 10   0 of 2               4 of 4
+    # 0.10    + 0.07 (not 0.10)   3 of 10   1 of 3               3 of 4
+    # 0.15    + 0.10 0.12         5 of 10   1 of 5               3 of 4
+    # 0.20    + 0.16 0.18         7 of 10   2 of 7               2 of 4
+    # 0.25    + 0.22              8 of 10   3 of 8               1 of 4
+    # 0.30    + 0.27              9 of 10   3 of 9               1 of 4
+    expected = pd.DataFrame(
+        {
+            "cutoff": [0.05, 0.10, 0.15, 0.20, 0.25, 0.30],
+            "approval_rate": [0.2, 0.3, 0.5, 0.7, 0.8, 0.9],
+            "bad_rate_among_approved": [0.0, 1 / 3, 0.2, 2 / 7, 0.375, 1 / 3],
+            "share_of_defaulters_caught": [1.0, 0.75, 0.75, 0.5, 0.25, 0.25],
+        }
+    )
+    pd.testing.assert_frame_equal(cutoff_table(CUTOFF_Y, CUTOFF_PD), expected)
+
+
+def test_cutoff_table_when_nobody_or_everybody_is_approved() -> None:
+    # Nobody has PD < 0.01, so the bad rate among the approved is undefined: NaN, not 0.
+    # Everybody has PD < 0.5: the bad rate is the overall 4 of 10, and no defaulter is caught.
+    expected = pd.DataFrame(
+        {
+            "cutoff": [0.01, 0.5],
+            "approval_rate": [0.0, 1.0],
+            "bad_rate_among_approved": [np.nan, 0.4],
+            "share_of_defaulters_caught": [1.0, 0.0],
+        }
+    )
+    actual = cutoff_table(CUTOFF_Y, CUTOFF_PD, cutoffs=[0.01, 0.5])
+    pd.testing.assert_frame_equal(actual, expected)
+
+
+@pytest.mark.parametrize(
+    ("cutoffs", "message"),
+    [
+        pytest.param([], "non-empty 1-D", id="empty"),
+        pytest.param(0.1, "non-empty 1-D", id="scalar"),
+        pytest.param([[0.1, 0.2]], "non-empty 1-D", id="2-D"),
+        pytest.param([0.1, 1.5], r"in \[0, 1\]", id="above-1"),
+        pytest.param([-0.05], r"in \[0, 1\]", id="negative"),
+        pytest.param([0.1, float("nan")], r"in \[0, 1\]", id="nan"),
+    ],
+)
+def test_cutoff_table_rejects_invalid_cutoffs(cutoffs: npt.ArrayLike, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        cutoff_table(CUTOFF_Y, CUTOFF_PD, cutoffs=cutoffs)
+
+
+@pytest.mark.parametrize(
+    ("y_true", "pd_score", "message"),
+    [
+        pytest.param([0, 1], [0.2, 1.2], r"\[0, 1\]", id="pd-above-1"),
+        pytest.param([0, 0], [0.2, 0.3], "both classes", id="one-class"),
+    ],
+)
+def test_cutoff_table_rejects_invalid_inputs(
+    y_true: list[int], pd_score: list[float], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        cutoff_table(y_true, pd_score)
+
+
+# The data behind the KS plot.
+
+
+def test_cumulative_shares_on_the_mixed_example() -> None:
+    # Non-defaulters score 0.1 and 0.8, defaulters 0.7 and 0.9. Share of each group scoring at
+    # or below each distinct score:
+    #   score           0.1  0.7  0.8  0.9
+    #   non-defaulters  1/2  1/2   1    1
+    #   defaulters       0   1/2  1/2   1
+    # The largest gap is 0.5, the KS of the mixed example.
+    labels, scores = np.array(MIXED_Y), np.array(MIXED_SCORES)
+    grid, share_goods, share_bads = _cumulative_shares(labels, scores)
+    np.testing.assert_allclose(grid, [0.1, 0.7, 0.8, 0.9])
+    np.testing.assert_allclose(share_goods, [0.5, 0.5, 1.0, 1.0])
+    np.testing.assert_allclose(share_bads, [0.0, 0.5, 0.5, 1.0])
+
+
+def test_largest_cumulative_gap_equals_ks_statistic_with_ties() -> None:
+    # Rounded scores give many ties, where counting "at or below" (not "below") matters.
+    rng = np.random.default_rng(42)
+    y = rng.integers(0, 2, size=500)
+    scores = np.round(rng.normal(loc=0.8 * y, scale=1.0), 1)
+    _, share_goods, share_bads = _cumulative_shares(y, scores)
+    assert np.max(np.abs(share_goods - share_bads)) == pytest.approx(ks_statistic(y, scores))
+
+
+# Figures: the tests check that a PNG file is written, never its pixels.
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+ToyData = tuple[npt.NDArray[np.int_], npt.NDArray[np.float64]]
+Plot = Callable[[npt.ArrayLike, npt.ArrayLike, Path], Path]
+PLOTS = [pytest.param(plot_reliability_curve, id="reliability"), pytest.param(plot_ks, id="ks")]
+
+
+@pytest.fixture
+def toy_pd() -> ToyData:
+    """300 made-up applicants, each defaulting with their own PD: a calibrated toy model."""
+    rng = np.random.default_rng(42)
+    pd_score = rng.uniform(0.01, 0.4, size=300)
+    return rng.binomial(1, pd_score), pd_score
+
+
+def assert_png_written(path: Path) -> None:
+    assert path.is_file()
+    assert path.read_bytes()[:8] == PNG_SIGNATURE
+
+
+@pytest.mark.parametrize("strategy", ["quantile", "uniform"])
+def test_reliability_curve_writes_a_png(
+    tmp_path: Path, toy_pd: ToyData, strategy: Literal["quantile", "uniform"]
+) -> None:
+    y, pd_score = toy_pd
+    path = tmp_path / "reliability.png"
+    assert plot_reliability_curve(y, pd_score, path, n_bins=5, strategy=strategy) == path
+    assert_png_written(path)
+
+
+def test_ks_plot_writes_a_png_and_takes_a_string_path(tmp_path: Path, toy_pd: ToyData) -> None:
+    y, pd_score = toy_pd
+    path = tmp_path / "ks.png"
+    returned = plot_ks(y, pd_score, str(path))
+    assert isinstance(returned, Path)
+    assert returned == path
+    assert_png_written(path)
+
+
+@pytest.mark.parametrize("plot", PLOTS)
+def test_plots_create_missing_folders(tmp_path: Path, toy_pd: ToyData, plot: Plot) -> None:
+    y, pd_score = toy_pd
+    path = tmp_path / "reports" / "figures" / "figure.png"
+    plot(y, pd_score, path)
+    assert_png_written(path)
+
+
+@pytest.mark.parametrize("plot", PLOTS)
+@pytest.mark.parametrize("filename", ["figure.pdf", "figure"])
+def test_plots_reject_a_path_that_is_not_png(
+    tmp_path: Path, toy_pd: ToyData, plot: Plot, filename: str
+) -> None:
+    y, pd_score = toy_pd
+    with pytest.raises(ValueError, match=r"\.png"):
+        plot(y, pd_score, tmp_path / filename)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        pytest.param({"strategy": "deciles"}, "strategy", id="unknown-strategy"),
+        pytest.param({"n_bins": 0}, "n_bins", id="zero-bins"),
+    ],
+)
+def test_reliability_curve_rejects_bad_binning(
+    tmp_path: Path, toy_pd: ToyData, options: dict[str, Any], message: str
+) -> None:
+    y, pd_score = toy_pd
+    # sklearn validates these and raises InvalidParameterError, a subclass of ValueError.
+    with pytest.raises(ValueError, match=message):
+        plot_reliability_curve(y, pd_score, tmp_path / "reliability.png", **options)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_reliability_curve_rejects_probabilities_outside_0_1(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        plot_reliability_curve([0, 1], [0.2, 1.2], tmp_path / "reliability.png")
+
+
+def test_ks_plot_needs_both_classes(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="both classes"):
+        plot_ks([1, 1, 1], [0.2, 0.5, 0.9], tmp_path / "ks.png")
+
+
+def test_plots_leave_no_pyplot_figure_open(tmp_path: Path, toy_pd: ToyData) -> None:
+    import matplotlib.pyplot as plt  # imported here, after the module has switched to Agg
+
+    y, pd_score = toy_pd
+    plot_reliability_curve(y, pd_score, tmp_path / "reliability.png")
+    plot_ks(y, pd_score, tmp_path / "ks.png")
+    # An open pyplot figure is what a notebook displays at the end of a cell.
+    assert plt.get_fignums() == []
