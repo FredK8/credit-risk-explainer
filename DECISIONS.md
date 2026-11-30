@@ -49,7 +49,7 @@ Entries are added only after Andrew decides. Append each new entry at the end of
 - Options considered: add both; add one; none
 - Choice (Andrew): add both
 - Why:
-  - Lenders judge affordability by ratios, not raw amounts: credit/income is debt-to-income, annuity/income is payment-to-income. A linear model cannot build a ratio from the raw columns.
+  - Lenders judge affordability by ratios, not raw amounts: credit/income is loan-to-income, annuity/income is payment-to-income. A linear model cannot build a ratio from the raw columns.
   - Medians barely differ (credit/income 3.27 vs 3.25; annuity/income 0.162 vs 0.169), but quintiles show the shape: the default rate rises with annuity/income from 7.2% in the lowest quintile to 8.5-8.7% in the top two, while credit/income is an inverted U (7.3% → 8.9% → 7.3%). LightGBM can use that shape; logistic regression mostly cannot.
   - Limitations: the two ratios are strongly correlated (Spearman 0.79) and also correlated with the raw amounts, so SHAP will split credit between them. AMT_ANNUITY is missing in 12 rows, so annuity/income is NaN there and goes through the same imputer. Income has no zeros, so division is safe.
 - Effect on metrics, if measured: logistic regression, valid: Gini 0.4961 with the ratios vs 0.4955 without (+0.0006), no measurable gain for a linear model, consistent with the inverted U shape of credit/income. LightGBM, valid: Gini 0.5083 with the ratios vs 0.5110 without (-0.0027); paired bootstrap 95% CI [-0.0066, +0.0011]. All four bootstrap CIs (Gini, KS, PR-AUC, Brier) contain zero, so the ratios have no measurable effect on LightGBM's ranking or calibration either (see D-14). Kept for the explanation layer (see D-14).
@@ -145,7 +145,7 @@ Entries are added only after Andrew decides. Append each new entry at the end of
   - In a categorical split LightGBM always sends NaN to the side of the categories it did not pick. An explicit "MISSING" category lets it group missing values (31% of OCCUPATION_TYPE) with any categories.
   - The D-02 flag stays. For trees it duplicates the NaN in DAYS_EMPLOYED, which is harmless, but SHAP may split credit between the two.
   - Limitation: missing values are handled differently in the two models.
-- Effect on metrics, if measured: not measured separately
+- Effect on metrics, if measured: in the D-14 model the D-02 flag has 0 splits and 0 gain and its SHAP is 0 on all 46,127 valid rows. DAYS_EMPLOYED takes everything: on the 8,277 placeholder rows its mean SHAP is -0.064 (lowers risk). So an explanation for a pensioner names DAYS_EMPLOYED with the value missing, never the flag. The limitation "SHAP may split credit between the two" did not occur.
 
 ### D-14 · Model for the next stages: LightGBM with the ratios · 2026-11-30
 
@@ -154,7 +154,7 @@ Entries are added only after Andrew decides. Append each new entry at the end of
 - Why:
   - On valid, LightGBM beats logistic regression although it trained on 20% fewer rows (D-11). Paired bootstrap (2,000 stratified resamples, seed 42, 95% CI): Gini +0.0122 [+0.0053, +0.0196], PR-AUC +0.0116 [+0.0056, +0.0184], Brier -0.00050 [-0.00075, -0.00027]. All three CIs stay on one side of zero.
   - KS +0.0079 [-0.0024, +0.0174] does not separate from zero. KS is a single-point statistic (the largest gap between the TPR and FPR curves), so it is noisier than area-based metrics such as Gini and PR-AUC.
-  - With vs without the two ratios, all four metric CIs contain zero (D-04), so the ratios do not change LightGBM's ranking or calibration. They stay for the explanation layer: payment-to-income and debt-to-income are factors a credit analyst can read directly, unlike a tree split on a raw amount.
+  - With vs without the two ratios, all four metric CIs contain zero (D-04), so the ratios do not change LightGBM's ranking or calibration. They stay for the explanation layer: payment-to-income and loan-to-income are factors a credit analyst can read directly, unlike a tree split on a raw amount.
   - Trees give exact SHAP values, so the explanation layer does not add approximation error on top of the model.
   - Limitation: the paired bootstrap resamples valid rows only; it does not cover training randomness (the LightGBM seed, the D-11 role split, or the early-stopping point). The ratios are correlated with the raw amounts (D-04), so SHAP may still divide credit between them.
 - Effect on metrics, if measured: paired bootstrap, lightgbm vs logreg_baseline on valid: Gini +0.0122 [+0.0053, +0.0196], PR-AUC +0.0116 [+0.0056, +0.0184], Brier -0.00050 [-0.00075, -0.00027], KS +0.0079 [-0.0024, +0.0174].
@@ -169,3 +169,27 @@ Entries are added only after Andrew decides. Append each new entry at the end of
   - Isotonic improves on the calibration rows it was fitted on but worsens on valid, and its step function ties nearby scores together, which lowers ranking: PR-AUC falls from 0.2459 to 0.2290.
   - Limitation: the calibration rows (D-11) hold about 1,700 defaults, few for isotonic's step function. This does not rule out calibration helping after Stage 3 changes the score distribution, so it can be revisited then.
 - Effect on metrics, if measured: valid Brier 0.067844 uncalibrated, 0.067838 sigmoid, 0.067902 isotonic; valid PR-AUC 0.2459 uncalibrated vs 0.2290 isotonic; mean PD 0.0803 uncalibrated vs observed 0.0807.
+
+### D-16 · Fitted model: joblib artifact with a JSON card in models/ · 2026-11-30
+
+- Options considered: saved artifact; deterministic refit at every start; hybrid (artifact with a fingerprint, refit on mismatch)
+- Choice (Andrew): saved artifact, models/lightgbm.joblib plus models/lightgbm.json, both gitignored
+- Why:
+  - The explanations must describe the model whose metrics are reported. A refit probably gives the same model, but threads or machines can change trees slightly, and the Gini check catches only large differences.
+  - Loading takes about a second, so the MCP server starts fast; a refit takes tens of seconds on every start.
+  - A pickle depends on library versions, so the JSON card stores them and ModelStore.load stops with "rerun credit_risk.train" if they differ from the installed ones. The hybrid adds cache-invalidation code to guard against the same failure.
+  - joblib.load runs code from the file, so only artifacts trained locally are loaded; models/ is in .gitignore.
+  - Limitation: the artifact must be rebuilt with credit_risk.train after any change in data, features or package versions (after Stage 3 too). A stale one is caught by the version check and by the valid Gini check against metrics.json.
+- Effect on metrics, if measured: none; valid Gini of the loaded model is 0.508311, equal to lightgbm.valid.gini in metrics.json, and rerunning train.py left reports/metrics.json unchanged.
+
+### D-17 · Waterfall plots: feature values stay out of git · 2026-11-30
+
+- Options considered: full plots in the repo; full plots only outside git; full plots local plus value-free versions in the repo
+- Choice (Andrew): full plots in reports/figures/private/ (gitignored); in reports/figures/ the same plots without feature values (feature names, SHAP contributions, base value, f(x) and PD)
+- Why:
+  - A waterfall with values shows about ten fields of one Kaggle row, for three applicants. The project rule is not to publish raw rows, and Kaggle's rules restrict redistributing the data.
+  - The value-free version still shows the method: which features raised or lowered one applicant's risk and by how much, so the README keeps a worked example.
+  - The beeswarm shows only aggregates and is committed.
+  - The SK_ID_CURR of the three applicants is published in metrics.json so the plots can be reproduced; an id alone reveals no feature values.
+  - Limitation: a reader cannot see which value produced a contribution. The same rule applies to LLM answers shown in the README or the demo GIF.
+- Effect on metrics, if measured: none

@@ -9,6 +9,8 @@ from sklearn.pipeline import Pipeline
 
 from credit_risk.features import (
     AFFORDABILITY_RATIOS,
+    DESCRIPTION_NOTES,
+    ENGINEERED_DESCRIPTIONS,
     MISSING_CATEGORY,
     NON_FEATURE_COLUMNS,
     PLACEHOLDER_FLAG,
@@ -291,3 +293,22 @@ class TestTreePreprocessor:
         pd.testing.assert_frame_equal(
             twin.fit_transform(toy_train()), build_tree_preprocessor().fit_transform(toy_train())
         )
+
+
+class TestDescriptions:
+    def test_every_column_the_tree_preprocessor_creates_has_a_description(self) -> None:
+        train = toy_train()
+        created = set(build_tree_preprocessor().fit_transform(train).columns) - set(train.columns)
+        assert created == {"CREDIT_TO_INCOME", "ANNUITY_TO_INCOME", PLACEHOLDER_FLAG}
+        assert created <= set(ENGINEERED_DESCRIPTIONS)
+        assert all(ENGINEERED_DESCRIPTIONS[column].strip() for column in created)
+
+    def test_notes_name_raw_columns_the_pipeline_changes(self) -> None:
+        # DAYS_EMPLOYED keeps its raw name but loses the placeholder (D-02), so its Kaggle
+        # description gets a note rather than a replacement.
+        assert set(DESCRIPTION_NOTES) == {"DAYS_EMPLOYED"}
+        assert "D-02" in DESCRIPTION_NOTES["DAYS_EMPLOYED"]
+
+    def test_descriptions_are_read_only(self) -> None:
+        with pytest.raises(TypeError):
+            ENGINEERED_DESCRIPTIONS["X"] = "y"  # type: ignore[index]

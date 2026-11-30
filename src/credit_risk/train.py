@@ -20,12 +20,20 @@ rows only, not the randomness of training.
 
 Only the train and valid parts are loaded; the test part is not touched before Stage 8.
 
+The model chosen in D-14 (``lightgbm``, uncalibrated per D-15) is saved with ``ModelStore`` to
+``models/`` (gitignored, D-16), so explain.py and tools.py use exactly the fitted object whose
+metrics are reported.
+
 Usage: ``uv run python -m credit_risk.train`` (after ``python -m credit_risk.split``) writes
-the validation metrics to ``reports/metrics.json`` and the figures to ``reports/figures/``.
+the validation metrics to ``reports/metrics.json``, the figures to ``reports/figures/`` and
+the D-14 model to ``models/``.
 """
 
 from __future__ import annotations
 
+import importlib.metadata
+import json
+import platform
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -33,6 +41,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal
 
+import joblib
 import lightgbm as lgb
 import numpy as np
 import numpy.typing as npt
@@ -171,6 +180,87 @@ COMPARISON_METRICS: Mapping[str, Metric] = MappingProxyType(
     {"gini": gini, "ks": ks_statistic, "pr_auc": pr_auc, "brier": brier}
 )
 BOOTSTRAP_RESAMPLES = 2000
+
+# D-16: fitted models are saved here; the folder is gitignored.
+MODELS_DIR = PROJECT_ROOT / "models"
+# A pickle only loads safely with the versions that wrote it, so these are recorded and checked.
+PICKLED_PACKAGES: tuple[str, ...] = ("joblib", "lightgbm", "numpy", "pandas", "scikit-learn")
+
+
+def installed_versions() -> dict[str, str]:
+    """Python and the versions of PICKLED_PACKAGES installed now."""
+    return {
+        "python": platform.python_version(),
+        **{package: importlib.metadata.version(package) for package in PICKLED_PACKAGES},
+    }
+
+
+class ModelStore:
+    """Saves and loads fitted models in one directory (D-16).
+
+    Each model is two files: ``<name>.joblib`` (the fitted object) and ``<name>.json`` (a card:
+    what was fitted on which rows, plus the package versions that wrote the pickle). ``load``
+    reads the card first and refuses a pickle written by other versions, because unpickling
+    with different library versions can fail or, worse, load a subtly different model.
+    Unpickling runs code, so only files this project wrote belong here.
+    """
+
+    def __init__(self, models_dir: Path) -> None:
+        self._models_dir = models_dir
+
+    def paths(self, name: str) -> tuple[Path, Path]:
+        """Locations of the pickle and of the card for ``name``."""
+        return self._models_dir / f"{name}.joblib", self._models_dir / f"{name}.json"
+
+    def save(self, name: str, model: Pipeline, card: Mapping[str, Any]) -> Path:
+        """Write ``model`` and its card (with the installed versions added); return the pickle path."""
+        model_path, card_path = self.paths(name)
+        model_path.parent.mkdir(parents=True, exist_ok=True)
+        text = json.dumps({**card, "versions": installed_versions()}, indent=2, allow_nan=False)
+        joblib.dump(model, model_path)
+        card_path.write_text(text + "\n", encoding="utf-8")
+        return model_path
+
+    def card(self, name: str) -> dict[str, Any]:
+        """The card saved with ``name``."""
+        _, card_path = self.paths(name)
+        if not card_path.is_file():
+            raise FileNotFoundError(
+                f"{card_path} not found: run `uv run python -m credit_risk.train` first"
+            )
+        card: dict[str, Any] = json.loads(card_path.read_text(encoding="utf-8"))
+        return card
+
+    def load(self, name: str) -> Pipeline:
+        """The fitted model saved as ``name``, after checking that the versions match."""
+        card = self.card(name)
+        installed = installed_versions()
+        if card.get("versions") != installed:
+            raise RuntimeError(
+                f"models/{name}.joblib was written with {card.get('versions')}, but "
+                f"{installed} is installed: rerun `uv run python -m credit_risk.train`"
+            )
+        model_path, _ = self.paths(name)
+        model: Pipeline = joblib.load(model_path)
+        return model
+
+
+def lightgbm_card(
+    experiment: LightGBMExperiment, model: Pipeline, result: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The card saved with a LightGBM model: decision, rows, size, features and valid Gini.
+    explain.py compares that Gini with metrics.json, so a stale pickle cannot go unnoticed."""
+    booster = model.named_steps["model"]
+    return {
+        "name": experiment.name,
+        "decision": "D-14",
+        "calibration": "none (D-15)",
+        "rows": {"fit": "train_roles.fit", "early_stopping": "train_roles.early_stopping"},
+        "best_iteration": int(booster.best_iteration_),
+        "n_features": int(booster.n_features_in_),
+        "feature_names": [str(name) for name in booster.feature_name_],
+        "valid_gini": float(result["valid"]["gini"]),
+    }
 
 
 def build_model(experiment: Experiment) -> Pipeline:
@@ -428,8 +518,8 @@ def comparisons_entry(
 
 
 def main() -> None:
-    """Fit the Stage 1 and Stage 2 models, write their validation metrics and the figures;
-    print aggregates only."""
+    """Fit the Stage 1 and Stage 2 models, write their validation metrics and the figures,
+    save the D-14 model; print aggregates only."""
     paths = DataPaths.default()
     application = ParquetStore(paths.processed_dir).load(APPLICATION_TRAIN)
     split = SplitStore(paths.processed_dir).load()
@@ -470,6 +560,11 @@ def main() -> None:
         METRICS_PATH,
         {"train_roles": train_roles_entry(roles, train_rows), **results, "comparisons": comparisons},
     )
+    saved_model = ModelStore(MODELS_DIR).save(
+        LIGHTGBM.name,
+        lightgbm[LIGHTGBM.name],
+        lightgbm_card(LIGHTGBM, lightgbm[LIGHTGBM.name], results[LIGHTGBM.name]),
+    )
     figures = (
         plot_reliability_curves(
             y_valid,
@@ -494,6 +589,7 @@ def main() -> None:
         ),
     )
     _print_report(roles, train_rows, results, comparisons, figures)
+    print(f"model   -> {saved_model.relative_to(PROJECT_ROOT)} (D-14, D-16)")
 
 
 def _print_report(

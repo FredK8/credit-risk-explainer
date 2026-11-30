@@ -180,3 +180,11 @@ cython_debug/
 .cursorignore
 .cursorindexingignore
 data/
+
+# Fitted models (D-16): pickles tied to the versions in uv.lock, rebuilt by credit_risk.train
+models/
+# Waterfall plots with one applicant's feature values (D-17): kept out of the public repo
+reports/figures/private/
+*.env
+.env.*
+!.env.example

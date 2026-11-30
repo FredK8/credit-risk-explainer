@@ -17,6 +17,9 @@ Decisions applied (DECISIONS.md):
 - D-10: features come from application_train only.
 - D-12, D-13 (LightGBM): native categories with "MISSING" for NaN; native NaN for numerics.
 
+``ENGINEERED_DESCRIPTIONS`` and ``DESCRIPTION_NOTES`` give the explanations (explain.py) a
+description for every column created or changed here.
+
 Everything that learns from data (medians, means and scales, categories) sits inside the
 Pipeline, so it is fitted on whatever the Pipeline is fitted on, never on valid or test.
 The custom steps are sklearn transformers: DataFrame in, DataFrame out.
@@ -25,8 +28,9 @@ The custom steps are sklearn transformers: DataFrame in, DataFrame out.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 import numpy as np
 import pandas as pd
@@ -65,6 +69,26 @@ class Ratio:
 AFFORDABILITY_RATIOS: tuple[Ratio, ...] = (
     Ratio("CREDIT_TO_INCOME", "AMT_CREDIT", "AMT_INCOME_TOTAL"),
     Ratio("ANNUITY_TO_INCOME", "AMT_ANNUITY", "AMT_INCOME_TOTAL"),
+)
+
+# Descriptions of the columns this module creates, for the explanations (the Kaggle file
+# HomeCredit_columns_description.csv describes only the raw columns). Texts by Andrew. Kept
+# next to the feature definitions, so a later stage adds its features' descriptions here too.
+ENGINEERED_DESCRIPTIONS: Mapping[str, str] = MappingProxyType(
+    {
+        "CREDIT_TO_INCOME": "Loan amount divided by the client's income (loan-to-income, D-04)",
+        "ANNUITY_TO_INCOME": (
+            "Loan annuity divided by the client's income (payment-to-income, D-04)"
+        ),
+        PLACEHOLDER_FLAG: (
+            "Applicant not employed (pensioner or unemployed): DAYS_EMPLOYED held the "
+            "placeholder 365243 (D-02)"
+        ),
+    }
+)
+# Notes appended to the Kaggle description of a raw column whose values this module changes.
+DESCRIPTION_NOTES: Mapping[str, str] = MappingProxyType(
+    {DAYS_EMPLOYED: "missing for pensioners and unemployed (D-02)"}
 )
 
 

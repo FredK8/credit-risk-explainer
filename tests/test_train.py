@@ -1,6 +1,7 @@
 """Tests for credit_risk.train on synthetic applicants (no Kaggle data needed)."""
 
 import json
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -20,6 +21,7 @@ from credit_risk.train import (
     LIGHTGBM_EXPERIMENTS,
     LIGHTGBM_PARAMS,
     Experiment,
+    ModelStore,
     build_model,
     calibration_result,
     comparisons_entry,
@@ -27,6 +29,8 @@ from credit_risk.train import (
     fit_calibrator,
     fit_lightgbm,
     gini_delta,
+    installed_versions,
+    lightgbm_card,
     lightgbm_result,
     predict_pd,
     run_experiment,
@@ -378,3 +382,39 @@ def test_comparisons_entry_covers_both_pairs_and_all_metrics() -> None:
     for metric in ("gini", "ks", "pr_auc"):
         assert ranking[metric]["difference"] == pytest.approx(0.0, abs=1e-12)
     assert ranking["brier"]["difference"] != 0.0
+
+
+class TestModelStore:
+    def test_round_trip_gives_the_same_predictions_and_card(
+        self, tmp_path: Path, lightgbm_model: Pipeline, roles_parts: dict[str, pd.DataFrame]
+    ) -> None:
+        store = ModelStore(tmp_path / "models")
+        result = lightgbm_result(LIGHTGBM, lightgbm_model, roles_parts["valid"])
+        saved = store.save("lightgbm", lightgbm_model, lightgbm_card(LIGHTGBM, lightgbm_model, result))
+        assert saved == tmp_path / "models" / "lightgbm.joblib"
+        loaded = store.load("lightgbm")
+        features, _ = features_and_target(roles_parts["valid"])
+        np.testing.assert_array_equal(
+            predict_pd(loaded, features), predict_pd(lightgbm_model, features)
+        )
+        card = store.card("lightgbm")
+        assert card["decision"] == "D-14"
+        assert card["valid_gini"] == result["valid"]["gini"]
+        assert card["feature_names"] == lightgbm_model.named_steps["model"].feature_name_
+        assert card["versions"] == installed_versions()
+
+    def test_missing_model_raises(self, tmp_path: Path) -> None:
+        with pytest.raises(FileNotFoundError, match="credit_risk.train"):
+            ModelStore(tmp_path).load("lightgbm")
+
+    def test_other_versions_are_refused_before_unpickling(
+        self, tmp_path: Path, lightgbm_model: Pipeline
+    ) -> None:
+        store = ModelStore(tmp_path)
+        store.save("lightgbm", lightgbm_model, {"name": "lightgbm"})
+        _, card_path = store.paths("lightgbm")
+        card = json.loads(card_path.read_text(encoding="utf-8"))
+        card["versions"]["lightgbm"] = "0.0.1"
+        card_path.write_text(json.dumps(card), encoding="utf-8")
+        with pytest.raises(RuntimeError, match="0.0.1"):
+            store.load("lightgbm")

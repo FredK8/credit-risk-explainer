@@ -348,5 +348,368 @@
         }
       }
     }
+  },
+  "shap": {
+    "model": {
+      "name": "lightgbm",
+      "decision": "D-14",
+      "calibration": "none (D-15)",
+      "artifact": "models/lightgbm.joblib (D-16)"
+    },
+    "explainer": {
+      "library": "shap 0.54.1",
+      "algorithm": "TreeExplainer, feature_perturbation=tree_path_dependent",
+      "output": "raw: log-odds of default",
+      "background": "none drawn: tree cover counts of the bagged train_roles.fit rows"
+    },
+    "rows": {
+      "explained": "split.valid",
+      "n_rows": 46127
+    },
+    "n_features": 120,
+    "base_value": -2.82171718275252,
+    "expit_base_value": 0.05616184028114087,
+    "additivity_max_abs_error": 1.7763568394002505e-14,
+    "valid_gini_check": {
+      "model": 0.5083108365886095,
+      "metrics_json": 0.5083108365886095
+    },
+    "global_top": [
+      {
+        "rank": 1,
+        "feature": "EXT_SOURCE_3",
+        "mean_abs_shap": 0.34666024288394437
+      },
+      {
+        "rank": 2,
+        "feature": "EXT_SOURCE_2",
+        "mean_abs_shap": 0.3239640802511676
+      },
+      {
+        "rank": 3,
+        "feature": "EXT_SOURCE_1",
+        "mean_abs_shap": 0.1727521526838509
+      },
+      {
+        "rank": 4,
+        "feature": "AMT_GOODS_PRICE",
+        "mean_abs_shap": 0.17071827860132605
+      },
+      {
+        "rank": 5,
+        "feature": "DAYS_EMPLOYED",
+        "mean_abs_shap": 0.11247291202629647
+      },
+      {
+        "rank": 6,
+        "feature": "AMT_CREDIT",
+        "mean_abs_shap": 0.10269537701133859
+      },
+      {
+        "rank": 7,
+        "feature": "ORGANIZATION_TYPE",
+        "mean_abs_shap": 0.09650254744519408
+      },
+      {
+        "rank": 8,
+        "feature": "NAME_EDUCATION_TYPE",
+        "mean_abs_shap": 0.07586463444266386
+      },
+      {
+        "rank": 9,
+        "feature": "AMT_ANNUITY",
+        "mean_abs_shap": 0.07312370610914923
+      },
+      {
+        "rank": 10,
+        "feature": "OWN_CAR_AGE",
+        "mean_abs_shap": 0.07311540261381098
+      },
+      {
+        "rank": 11,
+        "feature": "OCCUPATION_TYPE",
+        "mean_abs_shap": 0.07233422328440405
+      },
+      {
+        "rank": 12,
+        "feature": "DAYS_BIRTH",
+        "mean_abs_shap": 0.06542624708012121
+      },
+      {
+        "rank": 13,
+        "feature": "DAYS_ID_PUBLISH",
+        "mean_abs_shap": 0.05495687070164883
+      },
+      {
+        "rank": 14,
+        "feature": "NAME_CONTRACT_TYPE",
+        "mean_abs_shap": 0.04225032707905747
+      },
+      {
+        "rank": 15,
+        "feature": "CREDIT_TO_INCOME",
+        "mean_abs_shap": 0.0409090165813115
+      }
+    ],
+    "factors_md_directions": {
+      "EXT_SOURCE_3": {
+        "kind": "numeric",
+        "rho": -0.9858792241391371,
+        "monotonic": true,
+        "text": "higher -> lowers risk (rho = -0.99)"
+      },
+      "EXT_SOURCE_2": {
+        "kind": "numeric",
+        "rho": -0.9932102817010963,
+        "monotonic": true,
+        "text": "higher -> lowers risk (rho = -0.99)"
+      },
+      "EXT_SOURCE_1": {
+        "kind": "numeric",
+        "rho": -0.9687791206244942,
+        "monotonic": true,
+        "text": "higher -> lowers risk (rho = -0.97)"
+      },
+      "AMT_GOODS_PRICE": {
+        "kind": "numeric",
+        "rho": -0.8211000543995665,
+        "monotonic": true,
+        "text": "higher -> lowers risk (rho = -0.82)"
+      },
+      "DAYS_EMPLOYED": {
+        "kind": "numeric",
+        "rho": 0.9690395372715254,
+        "monotonic": true,
+        "text": "higher -> raises risk (rho = +0.97) (negative days, higher = more recent)"
+      },
+      "AMT_CREDIT": {
+        "kind": "numeric",
+        "rho": 0.9121789628085106,
+        "monotonic": true,
+        "text": "higher -> raises risk (rho = +0.91)"
+      },
+      "ORGANIZATION_TYPE": {
+        "kind": "categorical",
+        "highest": {
+          "category": "Transport: type 3",
+          "mean_shap": 0.5496049591648318
+        },
+        "lowest": {
+          "category": "Military",
+          "mean_shap": -0.3834122887739401
+        },
+        "text": "by category: highest risk 'Transport: type 3' (mean SHAP +0.55), lowest 'Military' (-0.38)"
+      },
+      "NAME_EDUCATION_TYPE": {
+        "kind": "categorical",
+        "highest": {
+          "category": "Lower secondary",
+          "mean_shap": 0.08583457207876742
+        },
+        "lowest": {
+          "category": "Higher education",
+          "mean_shap": -0.15413787029191395
+        },
+        "text": "by category: highest risk 'Lower secondary' (mean SHAP +0.09), lowest 'Higher education' (-0.15)"
+      },
+      "AMT_ANNUITY": {
+        "kind": "numeric",
+        "rho": 0.7322803805808664,
+        "monotonic": true,
+        "text": "higher -> raises risk (rho = +0.73)"
+      },
+      "OWN_CAR_AGE": {
+        "kind": "numeric",
+        "rho": 0.7730299317932122,
+        "monotonic": true,
+        "text": "higher -> raises risk (rho = +0.77)"
+      }
+    },
+    "credit_split": {
+      "days_employed_vs_flag": {
+        "booster": {
+          "DAYS_EMPLOYED": {
+            "splits": 394,
+            "gain": 7689.007697582245
+          },
+          "DAYS_EMPLOYED_IS_PLACEHOLDER": {
+            "splits": 0,
+            "gain": 0.0
+          }
+        },
+        "placeholder_rows": {
+          "n_rows": 8277,
+          "features": {
+            "DAYS_EMPLOYED": {
+              "mean_shap": -0.064276211090883,
+              "mean_abs_shap": 0.06432498399466369,
+              "share_of_group": 1.0
+            },
+            "DAYS_EMPLOYED_IS_PLACEHOLDER": {
+              "mean_shap": 0.0,
+              "mean_abs_shap": 0.0,
+              "share_of_group": 0.0
+            }
+          },
+          "group": {
+            "sum_of_mean_abs_shap": 0.06432498399466369,
+            "mean_abs_of_summed_shap": 0.06432498399466369
+          }
+        },
+        "other_rows": {
+          "n_rows": 37850,
+          "features": {
+            "DAYS_EMPLOYED": {
+              "mean_shap": 0.016148053174749502,
+              "mean_abs_shap": 0.12300185258951507,
+              "share_of_group": 1.0
+            },
+            "DAYS_EMPLOYED_IS_PLACEHOLDER": {
+              "mean_shap": 0.0,
+              "mean_abs_shap": 0.0,
+              "share_of_group": 0.0
+            }
+          },
+          "group": {
+            "sum_of_mean_abs_shap": 0.12300185258951507,
+            "mean_abs_of_summed_shap": 0.12300185258951507
+          }
+        },
+        "rank": {
+          "DAYS_EMPLOYED": 5,
+          "DAYS_EMPLOYED_IS_PLACEHOLDER": 106
+        }
+      },
+      "ratios_vs_amounts": {
+        "booster": {
+          "CREDIT_TO_INCOME": {
+            "splits": 268,
+            "gain": 3136.1986751556396
+          },
+          "ANNUITY_TO_INCOME": {
+            "splits": 275,
+            "gain": 3185.4703583717346
+          },
+          "AMT_CREDIT": {
+            "splits": 335,
+            "gain": 5140.686631202698
+          },
+          "AMT_ANNUITY": {
+            "splits": 369,
+            "gain": 5128.053357601166
+          },
+          "AMT_INCOME_TOTAL": {
+            "splits": 165,
+            "gain": 1617.9952125549316
+          },
+          "AMT_GOODS_PRICE": {
+            "splits": 312,
+            "gain": 5343.855575561523
+          }
+        },
+        "all_rows": {
+          "n_rows": 46127,
+          "features": {
+            "CREDIT_TO_INCOME": {
+              "mean_shap": 0.0033526432049765164,
+              "mean_abs_shap": 0.0409090165813115,
+              "share_of_group": 0.09636918203651379
+            },
+            "ANNUITY_TO_INCOME": {
+              "mean_shap": -0.0014244629342606502,
+              "mean_abs_shap": 0.0211371550752144,
+              "share_of_group": 0.04979269890608685
+            },
+            "AMT_CREDIT": {
+              "mean_shap": -0.008217791864027824,
+              "mean_abs_shap": 0.10269537701133859,
+              "share_of_group": 0.2419190268688885
+            },
+            "AMT_ANNUITY": {
+              "mean_shap": 0.0015150808007453314,
+              "mean_abs_shap": 0.07312370610914923,
+              "share_of_group": 0.17225717785737157
+            },
+            "AMT_INCOME_TOTAL": {
+              "mean_shap": 0.0011440477592730871,
+              "mean_abs_shap": 0.01591956726862101,
+              "share_of_group": 0.037501651329186786
+            },
+            "AMT_GOODS_PRICE": {
+              "mean_shap": 0.002807180174008126,
+              "mean_abs_shap": 0.17071827860132605,
+              "share_of_group": 0.40216026300195246
+            }
+          },
+          "group": {
+            "sum_of_mean_abs_shap": 0.4245031006469608,
+            "mean_abs_of_summed_shap": 0.1526302446255715
+          }
+        },
+        "rank": {
+          "CREDIT_TO_INCOME": 15,
+          "ANNUITY_TO_INCOME": 23,
+          "AMT_CREDIT": 6,
+          "AMT_ANNUITY": 9,
+          "AMT_INCOME_TOTAL": 28,
+          "AMT_GOODS_PRICE": 4
+        }
+      },
+      "credit_vs_goods_price": {
+        "booster": {
+          "AMT_CREDIT": {
+            "splits": 335,
+            "gain": 5140.686631202698
+          },
+          "AMT_GOODS_PRICE": {
+            "splits": 312,
+            "gain": 5343.855575561523
+          }
+        },
+        "all_rows": {
+          "n_rows": 46127,
+          "features": {
+            "AMT_CREDIT": {
+              "mean_shap": -0.008217791864027824,
+              "mean_abs_shap": 0.10269537701133859,
+              "share_of_group": 0.375604418079335
+            },
+            "AMT_GOODS_PRICE": {
+              "mean_shap": 0.002807180174008126,
+              "mean_abs_shap": 0.17071827860132605,
+              "share_of_group": 0.6243955819206651
+            }
+          },
+          "group": {
+            "sum_of_mean_abs_shap": 0.2734136556126646,
+            "mean_abs_of_summed_shap": 0.12908061215633618
+          }
+        },
+        "rank": {
+          "AMT_CREDIT": 6,
+          "AMT_GOODS_PRICE": 4
+        },
+        "shap_spearman_rho": -0.5595294241184045
+      }
+    },
+    "waterfalls": {
+      "rule": "valid applicant with PD closest to the target; ties to the smallest SK_ID_CURR",
+      "low": {
+        "sk_id": 145022,
+        "pd": 0.009581347955344,
+        "target_pd": 0.009582002789285799
+      },
+      "pd010": {
+        "sk_id": 334805,
+        "pd": 0.10000107907857353,
+        "target_pd": 0.1
+      },
+      "high": {
+        "sk_id": 422873,
+        "pd": 0.410411799976126,
+        "target_pd": 0.41040598395276806
+      }
+    },
+    "undescribed_features": []
   }
 }
