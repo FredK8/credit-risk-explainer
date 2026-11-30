@@ -52,7 +52,7 @@ Entries are added only after Andrew decides. Append each new entry at the end of
   - Lenders judge affordability by ratios, not raw amounts: credit/income is debt-to-income, annuity/income is payment-to-income. A linear model cannot build a ratio from the raw columns.
   - Medians barely differ (credit/income 3.27 vs 3.25; annuity/income 0.162 vs 0.169), but quintiles show the shape: the default rate rises with annuity/income from 7.2% in the lowest quintile to 8.5-8.7% in the top two, while credit/income is an inverted U (7.3% → 8.9% → 7.3%). LightGBM can use that shape; logistic regression mostly cannot.
   - Limitations: the two ratios are strongly correlated (Spearman 0.79) and also correlated with the raw amounts, so SHAP will split credit between them. AMT_ANNUITY is missing in 12 rows, so annuity/income is NaN there and goes through the same imputer. Income has no zeros, so division is safe.
-- Effect on metrics, if measured: logistic regression, valid: Gini 0.4961 with the ratios vs 0.4955 without (+0.0006), no measurable gain for a linear model, consistent with the inverted U shape of credit/income. To be re-measured with LightGBM in Stage 2.
+- Effect on metrics, if measured: logistic regression, valid: Gini 0.4961 with the ratios vs 0.4955 without (+0.0006), no measurable gain for a linear model, consistent with the inverted U shape of credit/income. LightGBM, valid: Gini 0.5083 with the ratios vs 0.5110 without (-0.0027); paired bootstrap 95% CI [-0.0066, +0.0011]. All four bootstrap CIs (Gini, KS, PR-AUC, Brier) contain zero, so the ratios have no measurable effect on LightGBM's ranking or calibration either (see D-14). Kept for the explanation layer (see D-14).
 
 ### D-05 · Train/valid/test split · 2026-11-30
 
@@ -120,6 +120,7 @@ Entries are added only after Andrew decides. Append each new entry at the end of
   - Valid is for comparisons and choices only, and early stopping counts as fitting, so it needs rows outside valid.
   - Each step gets its own rows: the calibrator never sees the rows on which the number of trees was chosen, so its fit is not optimistic.
   - Simpler than CV: one model and one calibrator, and no gap between the fold models and a refit.
+  - A single fitted model is also needed from Stage 4 onward: SHAP (P4) and the evaluation stage explain and score one specific model. 5-fold CV would leave either five models to choose from or a refit with no held-out rows left to check it against.
   - Logistic regression stays on the whole train part, as in Stage 1.
   - Limitations: LightGBM learns from 20% fewer rows than logistic regression, which makes the comparison conservative for LightGBM. The calibration rows hold about 1,700 defaults, a small sample for isotonic. The role ids are not saved: they follow from the saved train ids, the seed and the scikit-learn version pinned in uv.lock.
 - Effect on metrics, if measured: fit 172,205 rows (13,902 defaults), early stopping 21,526 (1,738), calibration 21,526 (1,737), default rate 8.07% in each. Early stopping kept 342 trees for LightGBM with the ratios.
@@ -145,3 +146,26 @@ Entries are added only after Andrew decides. Append each new entry at the end of
   - The D-02 flag stays. For trees it duplicates the NaN in DAYS_EMPLOYED, which is harmless, but SHAP may split credit between the two.
   - Limitation: missing values are handled differently in the two models.
 - Effect on metrics, if measured: not measured separately
+
+### D-14 · Model for the next stages: LightGBM with the ratios · 2026-11-30
+
+- Options considered: logreg_baseline; lightgbm; lightgbm_no_ratios
+- Choice (Andrew): lightgbm, with the two ratios
+- Why:
+  - On valid, LightGBM beats logistic regression although it trained on 20% fewer rows (D-11). Paired bootstrap (2,000 stratified resamples, seed 42, 95% CI): Gini +0.0122 [+0.0053, +0.0196], PR-AUC +0.0116 [+0.0056, +0.0184], Brier -0.00050 [-0.00075, -0.00027]. All three CIs stay on one side of zero.
+  - KS +0.0079 [-0.0024, +0.0174] does not separate from zero. KS is a single-point statistic (the largest gap between the TPR and FPR curves), so it is noisier than area-based metrics such as Gini and PR-AUC.
+  - With vs without the two ratios, all four metric CIs contain zero (D-04), so the ratios do not change LightGBM's ranking or calibration. They stay for the explanation layer: payment-to-income and debt-to-income are factors a credit analyst can read directly, unlike a tree split on a raw amount.
+  - Trees give exact SHAP values, so the explanation layer does not add approximation error on top of the model.
+  - Limitation: the paired bootstrap resamples valid rows only; it does not cover training randomness (the LightGBM seed, the D-11 role split, or the early-stopping point). The ratios are correlated with the raw amounts (D-04), so SHAP may still divide credit between them.
+- Effect on metrics, if measured: paired bootstrap, lightgbm vs logreg_baseline on valid: Gini +0.0122 [+0.0053, +0.0196], PR-AUC +0.0116 [+0.0056, +0.0184], Brier -0.00050 [-0.00075, -0.00027], KS +0.0079 [-0.0024, +0.0174].
+
+### D-15 · Calibration: none · 2026-11-30
+
+- Options considered: no calibration; sigmoid (Platt scaling on the log-odds); isotonic
+- Choice (Andrew): no calibration
+- Why:
+  - LightGBM is already close to calibrated on valid: mean predicted PD 0.0803 vs an observed default rate of 0.0807.
+  - Sigmoid changes Brier by -0.000006, inside noise.
+  - Isotonic improves on the calibration rows it was fitted on but worsens on valid, and its step function ties nearby scores together, which lowers ranking: PR-AUC falls from 0.2459 to 0.2290.
+  - Limitation: the calibration rows (D-11) hold about 1,700 defaults, few for isotonic's step function. This does not rule out calibration helping after Stage 3 changes the score distribution, so it can be revisited then.
+- Effect on metrics, if measured: valid Brier 0.067844 uncalibrated, 0.067838 sigmoid, 0.067902 isotonic; valid PR-AUC 0.2459 uncalibrated vs 0.2290 isotonic; mean PD 0.0803 uncalibrated vs observed 0.0807.
