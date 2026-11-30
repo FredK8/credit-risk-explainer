@@ -1,18 +1,21 @@
 # credit-risk-explainer
 
-A probability-of-default (PD) model on the public Home Credit Default Risk data (Kaggle),
-an LLM layer that explains a credit decision to an analyst through MCP tools,
-and an eval that measures how faithful those explanations are.
+[![CI](https://github.com/FredK8/credit-risk-explainer/actions/workflows/ci.yml/badge.svg)](https://github.com/FredK8/credit-risk-explainer/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**Status:** Stage 8 done: the D-14 model and the logistic-regression baseline were evaluated
-once on the test part (D-22), and those numbers open the Results. Stages 0–7 are built and
-tested on the train and valid parts: logistic regression and LightGBM (the D-14 model), a
-bureau-feature experiment, SHAP explanations, the `score_applicant` / `explain_decision`
-tools, a Gemini client, an MCP server and the eval harness. Decided (D-18–D-21): the six
-loan-size and income features are one `AFFORDABILITY` factor, the bureau features are not
-added (the D-14 model stays), the PD cutoff is 0.10 and the Gemini model is gemini-3.6-flash.
-Open: the system prompt, the pre-registered eval criteria and the eval run. Apart from the
-Stage 8 section, every number below is on the valid part.
+A credit-risk model that an analyst can question. It estimates the probability of default (PD)
+on the public Home Credit data, explains every decision with the model's own SHAP factors, and
+serves both through two tools that an LLM can call: Gemini from Python, or Claude Desktop over
+MCP. An eval checks that the LLM cites only the factors the tools returned.
+
+The model is final and has been evaluated once on the held-out test part (D-22). Those numbers
+open the [Results](#results); every other number there is on the valid part. Still open: my
+system prompt for the LLM, the pre-registered eval criteria and the eval run.
+
+**Contents:** [Problem](#problem) · [Approach](#approach) · [Results](#results) ·
+[Figures](#figures) · [Data](#data) · [How to run](#how-to-run) · [Limitations](#limitations) ·
+[What I did vs what AI did](#what-i-did-vs-what-ai-did)
 
 ## Problem
 
