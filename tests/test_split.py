@@ -9,12 +9,17 @@ import pytest
 
 from credit_risk.split import (
     PARTS,
+    ROLES,
+    TRAIN_ROLES_SPEC,
     DataSplit,
     SplitSpec,
     SplitStore,
+    TrainRoles,
     make_split,
     part_summary,
+    role_summary,
     select_rows,
+    split_train_roles,
 )
 
 
@@ -163,3 +168,52 @@ class TestSplitStore:
         ).to_parquet(store.path, index=False)
         with pytest.raises(ValueError, match="more than one part"):
             store.load()
+
+
+class TestTrainRoles:
+    def test_spec_is_d11(self) -> None:
+        spec = TRAIN_ROLES_SPEC
+        assert (spec.valid_share, spec.test_share, spec.seed) == (0.10, 0.10, 42)
+
+    def test_roles_have_the_d11_sizes_and_default_counts(self) -> None:
+        # 1000 train applicants with 100 defaults: 80/10/10 gives 800/100/100 rows, 80/10/10 defaults.
+        frame = toy_frame()
+        roles = split_train_roles(frame)
+        assert [len(getattr(roles, role)) for role in ROLES] == [800, 100, 100]
+        assert [defaults_in(frame, getattr(roles, role)) for role in ROLES] == [80, 10, 10]
+
+    def test_roles_cover_only_the_given_train_ids(self) -> None:
+        frame = toy_frame()
+        split = make_split(frame)
+        train_rows = select_rows(frame, split.train)
+        roles = split_train_roles(train_rows)
+        all_ids = sorted(i for role in ROLES for i in getattr(roles, role))
+        assert all_ids == list(split.train)
+        assert not set(all_ids) & (set(split.valid) | set(split.test))
+
+    def test_the_same_seed_gives_the_same_roles(self) -> None:
+        frame = toy_frame()
+        assert split_train_roles(frame) == split_train_roles(frame.copy())
+
+    def test_role_summary_on_the_hand_computed_example(self) -> None:
+        frame = pd.DataFrame({"SK_ID_CURR": range(1, 11), "TARGET": [1, 1, 0, 0, 0, 0, 0, 0, 0, 0]})
+        roles = TrainRoles(fit=(1, 3, 4, 5, 6, 7, 8, 9), early_stopping=(2,), calibration=(10,))
+        summary = role_summary(roles, frame)
+        assert summary["fit"] == {
+            "n_rows": 8,
+            "n_defaults": 1,
+            "default_rate": 0.125,
+            "share_of_rows": 0.8,
+        }
+        assert summary["early_stopping"]["n_defaults"] == 1
+        assert summary["calibration"]["default_rate"] == 0.0
+
+    def test_frozen_and_validated_like_data_split(self) -> None:
+        roles = TrainRoles(fit=[3, 1], early_stopping=(2,), calibration=(4,))  # type: ignore[arg-type]
+        assert roles.fit == (1, 3)
+        with pytest.raises(FrozenInstanceError):
+            roles.fit = (9,)  # type: ignore[misc]
+        with pytest.raises(ValueError, match="more than one part"):
+            TrainRoles(fit=(1, 2), early_stopping=(2,), calibration=(4,))
+        with pytest.raises(ValueError, match="calibration part is empty"):
+            TrainRoles(fit=(1, 2), early_stopping=(3,), calibration=())

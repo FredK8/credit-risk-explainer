@@ -98,5 +98,182 @@
     },
     "note": "comparison only: D-06 keeps class_weight=None; not used downstream",
     "gini_minus_baseline": 0.000255476624186457
+  },
+  "train_roles": {
+    "spec": {
+      "of": "split.train",
+      "early_stopping_share": 0.1,
+      "calibration_share": 0.1,
+      "seed": 42,
+      "stratify": "TARGET",
+      "decision": "D-11"
+    },
+    "fit": {
+      "n_rows": 172205,
+      "n_defaults": 13902,
+      "default_rate": 0.08072936325890653,
+      "share_of_rows": 0.7999972126342001
+    },
+    "early_stopping": {
+      "n_rows": 21526,
+      "n_defaults": 1738,
+      "default_rate": 0.08073957075164917,
+      "share_of_rows": 0.10000139368289998
+    },
+    "calibration": {
+      "n_rows": 21526,
+      "n_defaults": 1737,
+      "default_rate": 0.08069311530242497,
+      "share_of_rows": 0.10000139368289998
+    }
+  },
+  "lightgbm": {
+    "config": {
+      "with_ratios": true,
+      "params": {
+        "objective": "binary",
+        "learning_rate": 0.05,
+        "n_estimators": 5000,
+        "num_leaves": 31,
+        "min_child_samples": 100,
+        "subsample": 0.8,
+        "subsample_freq": 1,
+        "colsample_bytree": 0.8,
+        "reg_lambda": 1.0,
+        "random_state": 42,
+        "deterministic": true,
+        "force_col_wise": true,
+        "verbose": -1
+      },
+      "early_stopping_rounds": 100,
+      "early_stopping_metric": "binary_logloss",
+      "categoricals": "native pandas category, MISSING for NaN (D-12, D-13)",
+      "numeric_missing": "native NaN, no imputation, no indicators (D-13)"
+    },
+    "rows": {
+      "fit": "train_roles.fit",
+      "early_stopping": "train_roles.early_stopping",
+      "metrics": "split.valid"
+    },
+    "n_features": 120,
+    "n_categorical": 14,
+    "best_iteration": 342,
+    "valid": {
+      "roc_auc": 0.7541554182943048,
+      "gini": 0.5083108365886095,
+      "ks": 0.3736074269515565,
+      "pr_auc": 0.2458836992353595,
+      "brier": 0.06784401787510383,
+      "mean_pd": 0.08032960899319097,
+      "observed_default_rate": 0.08073362672621241,
+      "mean_pd_minus_observed": -0.00040401773302144173,
+      "n_rows": 46127,
+      "n_defaults": 3724
+    },
+    "gini_minus_baseline": 0.012224894003988407
+  },
+  "lightgbm_no_ratios": {
+    "config": {
+      "with_ratios": false,
+      "params": {
+        "objective": "binary",
+        "learning_rate": 0.05,
+        "n_estimators": 5000,
+        "num_leaves": 31,
+        "min_child_samples": 100,
+        "subsample": 0.8,
+        "subsample_freq": 1,
+        "colsample_bytree": 0.8,
+        "reg_lambda": 1.0,
+        "random_state": 42,
+        "deterministic": true,
+        "force_col_wise": true,
+        "verbose": -1
+      },
+      "early_stopping_rounds": 100,
+      "early_stopping_metric": "binary_logloss",
+      "categoricals": "native pandas category, MISSING for NaN (D-12, D-13)",
+      "numeric_missing": "native NaN, no imputation, no indicators (D-13)"
+    },
+    "rows": {
+      "fit": "train_roles.fit",
+      "early_stopping": "train_roles.early_stopping",
+      "metrics": "split.valid"
+    },
+    "n_features": 118,
+    "n_categorical": 14,
+    "best_iteration": 313,
+    "valid": {
+      "roc_auc": 0.7554951918693915,
+      "gini": 0.510990383738783,
+      "ks": 0.3728934197525138,
+      "pr_auc": 0.24421099506491215,
+      "brier": 0.0678675894744223,
+      "mean_pd": 0.08040257187627671,
+      "observed_default_rate": 0.08073362672621241,
+      "mean_pd_minus_observed": -0.00033105484993570244,
+      "n_rows": 46127,
+      "n_defaults": 3724
+    },
+    "note": "D-04 check: LightGBM without CREDIT_TO_INCOME and ANNUITY_TO_INCOME",
+    "gini_minus_baseline": 0.014904441154161896,
+    "gini_minus_lightgbm": 0.002679547150173489
+  },
+  "lightgbm_sigmoid": {
+    "config": {
+      "method": "sigmoid",
+      "base_model": "lightgbm",
+      "input": "log-odds"
+    },
+    "rows": {
+      "calibrator_fit": "train_roles.calibration",
+      "metrics": "split.valid"
+    },
+    "brier_on_calibration_rows": {
+      "uncalibrated": 0.06842290329050839,
+      "calibrated": 0.06838922676371395
+    },
+    "valid": {
+      "roc_auc": 0.7541554182943048,
+      "gini": 0.5083108365886095,
+      "ks": 0.3736074269515565,
+      "pr_auc": 0.2458836992353595,
+      "brier": 0.067837623339186,
+      "mean_pd": 0.0808393891749562,
+      "observed_default_rate": 0.08073362672621241,
+      "mean_pd_minus_observed": 0.00010576244874378748,
+      "n_rows": 46127,
+      "n_defaults": 3724
+    },
+    "gini_minus_baseline": 0.012224894003988407
+  },
+  "lightgbm_isotonic": {
+    "config": {
+      "method": "isotonic",
+      "base_model": "lightgbm",
+      "input": "log-odds"
+    },
+    "rows": {
+      "calibrator_fit": "train_roles.calibration",
+      "metrics": "split.valid"
+    },
+    "brier_on_calibration_rows": {
+      "uncalibrated": 0.06842290329050839,
+      "calibrated": 0.06800894440647409
+    },
+    "valid": {
+      "roc_auc": 0.7533023909526698,
+      "gini": 0.5066047819053396,
+      "ks": 0.37077518404107407,
+      "pr_auc": 0.22901295125135016,
+      "brier": 0.06790248330630785,
+      "mean_pd": 0.08095978612682239,
+      "observed_default_rate": 0.08073362672621241,
+      "mean_pd_minus_observed": 0.0002261594006099793,
+      "n_rows": 46127,
+      "n_defaults": 3724
+    },
+    "n_isotonic_steps": 60,
+    "gini_minus_baseline": 0.01051883932071851
   }
 }

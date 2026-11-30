@@ -4,18 +4,22 @@ import numpy as np
 import pandas as pd
 import pytest
 from sklearn.base import clone
+from sklearn.exceptions import NotFittedError
 from sklearn.pipeline import Pipeline
 
 from credit_risk.features import (
     AFFORDABILITY_RATIOS,
+    MISSING_CATEGORY,
     NON_FEATURE_COLUMNS,
     PLACEHOLDER_FLAG,
     PROTECTED_COLUMNS,
     AddRatios,
+    AsCategory,
     DropColumns,
     PlaceholderToNaN,
     Ratio,
     build_preprocessor,
+    build_tree_preprocessor,
     count_missing_indicators,
     model_feature_names,
 )
@@ -204,3 +208,86 @@ class TestSklearnContract:
     def test_custom_steps_reject_a_bare_array(self) -> None:
         with pytest.raises(TypeError, match="needs a pandas DataFrame"):
             DropColumns(("A",)).fit(np.zeros((2, 2)))  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="needs a pandas DataFrame"):
+            AsCategory().fit(np.zeros((2, 2)))  # type: ignore[arg-type]
+
+
+class TestAsCategory:
+    def test_categories_are_learned_in_fit_with_missing_added(self) -> None:
+        step = AsCategory().fit(toy_train())
+        # Only the non-numeric columns; values sorted, MISSING added.
+        assert step.categories_ == {
+            "CODE_GENDER": ("F", "M", MISSING_CATEGORY, "XNA"),
+            "NAME_FAMILY_STATUS": (
+                "Civil marriage",
+                MISSING_CATEGORY,
+                "Married",
+                "Separated",
+                "Single / not married",
+                "Widow",
+            ),
+            "OCCUPATION_TYPE": ("Drivers", "Laborers", MISSING_CATEGORY),
+        }
+
+    def test_nan_becomes_missing_and_numerics_are_untouched(self) -> None:
+        frame = toy_train()
+        before = frame.copy()
+        result = AsCategory().fit_transform(frame)
+        occupation = result["OCCUPATION_TYPE"]
+        assert isinstance(occupation.dtype, pd.CategoricalDtype)
+        assert occupation.tolist() == [
+            "Laborers",
+            MISSING_CATEGORY,
+            "Drivers",
+            "Laborers",
+            MISSING_CATEGORY,
+            "Drivers",
+        ]
+        numeric = frame.select_dtypes(include="number").columns
+        pd.testing.assert_frame_equal(result[numeric], frame[numeric])  # NaN stays NaN
+        pd.testing.assert_frame_equal(frame, before)  # the input is not changed
+
+    def test_unseen_category_becomes_nan_and_codes_match_train(self) -> None:
+        step = AsCategory().fit(toy_train())
+        valid = toy_valid().assign(
+            OCCUPATION_TYPE=pd.array(["Pilots", "Drivers"], dtype="str")
+        )
+        occupation = step.transform(valid)["OCCUPATION_TYPE"]
+        assert occupation.isna().tolist() == [True, False]
+        # Same category list, so "Drivers" has the same code as in train.
+        assert list(occupation.cat.categories) == ["Drivers", "Laborers", MISSING_CATEGORY]
+        assert occupation.cat.codes.tolist() == [-1, 0]
+
+    def test_values_with_spaces_colons_and_commas_are_kept_as_they_are(self) -> None:
+        frame = pd.DataFrame(
+            {"ORGANIZATION_TYPE": pd.array(["Trade: type 7", "Spouse, partner", None], dtype="str")}
+        )
+        result = AsCategory().fit_transform(frame)["ORGANIZATION_TYPE"]
+        assert result.tolist() == ["Trade: type 7", "Spouse, partner", MISSING_CATEGORY]
+
+    def test_transform_before_fit_raises(self) -> None:
+        with pytest.raises(NotFittedError):
+            AsCategory().transform(toy_train())
+
+
+class TestTreePreprocessor:
+    def test_raw_names_native_nan_no_indicators(self) -> None:
+        result = build_tree_preprocessor().fit_transform(toy_train())
+        for column in PROTECTED_COLUMNS + NON_FEATURE_COLUMNS:
+            assert column not in result.columns
+        assert {PLACEHOLDER_FLAG, "CREDIT_TO_INCOME", "ANNUITY_TO_INCOME"} <= set(result.columns)
+        assert not [name for name in result.columns if "__" in name]  # no encoder prefixes
+        # D-13: numeric NaN is kept, not imputed.
+        assert result["EXT_SOURCE_3"].isna().tolist() == [False, True, False, False, True, False]
+        assert result["DAYS_EMPLOYED"].isna().sum() == 2
+        assert isinstance(result["OCCUPATION_TYPE"].dtype, pd.CategoricalDtype)
+
+    def test_without_ratios(self) -> None:
+        result = build_tree_preprocessor(with_ratios=False).fit_transform(toy_train())
+        assert not {ratio.name for ratio in AFFORDABILITY_RATIOS} & set(result.columns)
+
+    def test_can_be_cloned(self) -> None:
+        twin = clone(build_tree_preprocessor())
+        pd.testing.assert_frame_equal(
+            twin.fit_transform(toy_train()), build_tree_preprocessor().fit_transform(toy_train())
+        )

@@ -1,20 +1,36 @@
 """Tests for credit_risk.train on synthetic applicants (no Kaggle data needed)."""
 
+import json
+from typing import Any
+
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import log_loss
+from sklearn.pipeline import Pipeline
 
-from credit_risk.split import DataSplit
+from credit_risk.split import DataSplit, TrainRoles
 from credit_risk.train import (
     BASELINE,
+    CALIBRATION_METHODS,
     EXPERIMENTS,
+    LIGHTGBM,
+    LIGHTGBM_EXPERIMENTS,
+    LIGHTGBM_PARAMS,
     Experiment,
     build_model,
+    calibration_result,
     features_and_target,
+    fit_calibrator,
+    fit_lightgbm,
+    gini_delta,
+    lightgbm_result,
     predict_pd,
     run_experiment,
     train_and_valid_rows,
+    train_roles_entry,
     with_gini_deltas,
 )
 
@@ -38,6 +54,14 @@ def synthetic_applications(n_rows: int, seed: int, first_id: int) -> pd.DataFram
             "AMT_ANNUITY": rng.uniform(1e4, 4e4, n_rows),
             "OCCUPATION_TYPE": pd.array(
                 rng.choice(["Laborers", "Drivers", "Managers", None], n_rows), dtype="str"
+            ),
+            # Real Home Credit values with a colon or a comma: one-hot names built from them
+            # would make LightGBM raise, native categories must not.
+            "ORGANIZATION_TYPE": pd.array(
+                rng.choice(["Trade: type 7", "Business Entity Type 3", "XNA"], n_rows), dtype="str"
+            ),
+            "NAME_TYPE_SUITE": pd.array(
+                rng.choice(["Spouse, partner", "Unaccompanied", None], n_rows), dtype="str"
             ),
         }
     )
@@ -150,3 +174,182 @@ def test_with_gini_deltas() -> None:
     assert "gini_minus_baseline" not in updated["logreg_baseline"]
     assert updated["logreg_no_ratios"]["gini_minus_baseline"] == pytest.approx(-0.05)
     assert "gini_minus_baseline" not in results["logreg_no_ratios"]  # the input is not changed
+
+
+# --- Stage 2: LightGBM and calibration ---
+
+
+class TestLightGBMConfig:
+    def test_params_have_no_class_weights_d06(self) -> None:
+        for key in ("class_weight", "is_unbalance", "scale_pos_weight"):
+            assert key not in LIGHTGBM_PARAMS
+        assert LIGHTGBM_PARAMS["random_state"] == 42
+        assert LIGHTGBM_PARAMS["objective"] == "binary"
+
+    def test_params_are_read_only(self) -> None:
+        with pytest.raises(TypeError):
+            LIGHTGBM_PARAMS["learning_rate"] = 0.5  # type: ignore[index]
+
+    def test_the_two_lightgbm_experiments(self) -> None:
+        assert LIGHTGBM_EXPERIMENTS[0] is LIGHTGBM
+        assert {exp.name: exp.with_ratios for exp in LIGHTGBM_EXPERIMENTS} == {
+            "lightgbm": True,
+            "lightgbm_no_ratios": False,
+        }
+
+
+@pytest.fixture(scope="module")
+def roles_parts() -> dict[str, pd.DataFrame]:
+    """Synthetic fit, early-stopping, calibration and valid rows with disjoint ids."""
+    return {
+        "fit": synthetic_applications(3000, seed=11, first_id=1),
+        "early_stopping": synthetic_applications(800, seed=12, first_id=10_000),
+        "calibration": synthetic_applications(800, seed=13, first_id=20_000),
+        "valid": synthetic_applications(800, seed=14, first_id=30_000),
+    }
+
+
+@pytest.fixture(scope="module")
+def lightgbm_model(roles_parts: dict[str, pd.DataFrame]) -> Pipeline:
+    return fit_lightgbm(LIGHTGBM, roles_parts["fit"], roles_parts["early_stopping"])
+
+
+class TestFitLightGBM:
+    def test_feature_names_are_the_raw_column_names(
+        self, lightgbm_model: Pipeline, roles_parts: dict[str, pd.DataFrame]
+    ) -> None:
+        features, _ = features_and_target(roles_parts["fit"])
+        columns = list(lightgbm_model.named_steps["preprocess"].transform(features).columns)
+        booster = lightgbm_model.named_steps["model"]
+        # LightGBM renames feature names with spaces; none of ours has one, so none changes.
+        assert booster.feature_name_ == columns
+        assert "CODE_GENDER" not in columns  # D-03
+        assert {"ORGANIZATION_TYPE", "NAME_TYPE_SUITE", "CREDIT_TO_INCOME"} <= set(columns)
+
+    def test_early_stopping_scored_the_early_stopping_rows(
+        self, lightgbm_model: Pipeline, roles_parts: dict[str, pd.DataFrame]
+    ) -> None:
+        booster = lightgbm_model.named_steps["model"]
+        assert 0 < booster.best_iteration_ < LIGHTGBM_PARAMS["n_estimators"]
+        # The best score LightGBM kept is the log loss on exactly these rows.
+        features, target = features_and_target(roles_parts["early_stopping"])
+        assert log_loss(target, predict_pd(lightgbm_model, features)) == pytest.approx(
+            booster.best_score_["valid_0"]["binary_logloss"]
+        )
+
+    def test_categories_come_from_the_fit_rows(self, lightgbm_model: Pipeline) -> None:
+        categories = lightgbm_model.named_steps["preprocess"].named_steps["categories"].categories_
+        assert categories["ORGANIZATION_TYPE"] == (
+            "Business Entity Type 3",
+            "MISSING",
+            "Trade: type 7",
+            "XNA",
+        )
+
+    def test_result_is_json_ready_and_describes_the_fit(
+        self, lightgbm_model: Pipeline, roles_parts: dict[str, pd.DataFrame]
+    ) -> None:
+        result = lightgbm_result(LIGHTGBM, lightgbm_model, roles_parts["valid"])
+        json.dumps(result, allow_nan=False)
+        assert result["valid"]["n_rows"] == 800
+        assert result["n_categorical"] == 3  # OCCUPATION_TYPE, ORGANIZATION_TYPE, NAME_TYPE_SUITE
+        assert result["best_iteration"] == lightgbm_model.named_steps["model"].best_iteration_
+        assert result["rows"]["metrics"] == "split.valid"
+        assert result["config"]["params"] == dict(LIGHTGBM_PARAMS)
+        assert "note" not in result
+
+    def test_without_ratios(self, roles_parts: dict[str, pd.DataFrame]) -> None:
+        experiment = LIGHTGBM_EXPERIMENTS[1]
+        model = fit_lightgbm(experiment, roles_parts["fit"], roles_parts["early_stopping"])
+        names = model.named_steps["model"].feature_name_
+        assert not {"CREDIT_TO_INCOME", "ANNUITY_TO_INCOME"} & set(names)
+
+
+@pytest.fixture(scope="module")
+def calibrated_models(
+    lightgbm_model: Pipeline, roles_parts: dict[str, pd.DataFrame]
+) -> dict[str, CalibratedClassifierCV]:
+    return {
+        method: fit_calibrator(lightgbm_model, method, roles_parts["calibration"])
+        for method in CALIBRATION_METHODS
+    }
+
+
+class TestCalibration:
+    @pytest.mark.parametrize("method", CALIBRATION_METHODS)
+    def test_one_calibrator_on_all_rows_and_the_model_unchanged(
+        self,
+        method: str,
+        calibrated_models: dict[str, CalibratedClassifierCV],
+        lightgbm_model: Pipeline,
+    ) -> None:
+        calibrated = calibrated_models[method]
+        assert len(calibrated.calibrated_classifiers_) == 1  # no cross-validation folds
+        assert calibrated.estimator.estimator is lightgbm_model  # frozen, not refitted
+
+    @pytest.mark.parametrize("method", CALIBRATION_METHODS)
+    def test_calibrated_pd_is_a_monotone_probability(
+        self,
+        method: str,
+        calibrated_models: dict[str, CalibratedClassifierCV],
+        lightgbm_model: Pipeline,
+        roles_parts: dict[str, pd.DataFrame],
+    ) -> None:
+        features, _ = features_and_target(roles_parts["valid"])
+        raw = predict_pd(lightgbm_model, features)
+        calibrated = predict_pd(calibrated_models[method], features)
+        assert ((calibrated >= 0) & (calibrated <= 1)).all()
+        # Calibration may merge PDs (isotonic steps) but never reverses their order.
+        assert (np.diff(calibrated[np.argsort(raw, kind="stable")]) >= -1e-12).all()
+
+    def test_isotonic_keeps_the_mean_on_its_own_rows(
+        self,
+        calibrated_models: dict[str, CalibratedClassifierCV],
+        roles_parts: dict[str, pd.DataFrame],
+    ) -> None:
+        # A property of isotonic regression (pool adjacent violators): on the rows it was fitted
+        # on, the mean prediction equals the observed default rate.
+        features, target = features_and_target(roles_parts["calibration"])
+        calibrated = predict_pd(calibrated_models["isotonic"], features)
+        assert calibrated.mean() == pytest.approx(target.mean(), abs=1e-9)
+
+    def test_unknown_method_raises(
+        self, lightgbm_model: Pipeline, roles_parts: dict[str, pd.DataFrame]
+    ) -> None:
+        with pytest.raises(ValueError, match="method must be one of"):
+            fit_calibrator(lightgbm_model, "temperature", roles_parts["calibration"])  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("method", CALIBRATION_METHODS)
+    def test_result_is_json_ready(
+        self,
+        method: Any,
+        calibrated_models: dict[str, CalibratedClassifierCV],
+        roles_parts: dict[str, pd.DataFrame],
+    ) -> None:
+        result = calibration_result(
+            method, calibrated_models[method], roles_parts["calibration"], roles_parts["valid"]
+        )
+        json.dumps(result, allow_nan=False)
+        assert set(result["brier_on_calibration_rows"]) == {"uncalibrated", "calibrated"}
+        assert result["valid"]["n_rows"] == 800
+        assert ("n_isotonic_steps" in result) == (method == "isotonic")
+
+
+def test_gini_delta() -> None:
+    results = {"lightgbm": {"valid": {"gini": 0.55}}, "lightgbm_no_ratios": {"valid": {"gini": 0.54}}}
+    assert gini_delta(results, "lightgbm_no_ratios", "lightgbm") == pytest.approx(-0.01)
+
+
+def test_train_roles_entry() -> None:
+    frame = pd.DataFrame({"SK_ID_CURR": range(1, 11), "TARGET": [1, 1, 0, 0, 0, 0, 0, 0, 0, 0]})
+    roles = TrainRoles(fit=(1, 3, 4, 5, 6, 7, 8, 9), early_stopping=(2,), calibration=(10,))
+    entry = train_roles_entry(roles, frame)
+    assert entry["spec"] == {
+        "of": "split.train",
+        "early_stopping_share": 0.10,
+        "calibration_share": 0.10,
+        "seed": 42,
+        "stratify": "TARGET",
+        "decision": "D-11",
+    }
+    assert [entry[role]["n_rows"] for role in ("fit", "early_stopping", "calibration")] == [8, 1, 1]

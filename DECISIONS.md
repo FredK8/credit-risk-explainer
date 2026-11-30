@@ -111,3 +111,37 @@ Entries are added only after Andrew decides. Append each new entry at the end of
 - Choice (Andrew): application_train only
 - Why: bureau aggregates need their own decisions (which aggregates, time windows, missing values for applicants without bureau history), so they get a separate stage. Keeping bureau out of the baseline also makes its effect a clean delta in Stage 3: same split and model, only the bureau features change.
 - Effect on metrics, if measured: not measured
+
+### D-11 · LightGBM rows: fit, early stopping and calibration inside train · 2026-11-30
+
+- Options considered: split the D-05 train part 80/10/10 into fit / early stopping / calibration; 85/15 with one holdout shared by early stopping and calibration; 5-fold CV inside train (early stopping per fold, refit with the mean best iteration, calibrator on out-of-fold predictions)
+- Choice (Andrew): 80/10/10, stratified by TARGET, seed 42; the valid and test ids do not change
+- Why:
+  - Valid is for comparisons and choices only, and early stopping counts as fitting, so it needs rows outside valid.
+  - Each step gets its own rows: the calibrator never sees the rows on which the number of trees was chosen, so its fit is not optimistic.
+  - Simpler than CV: one model and one calibrator, and no gap between the fold models and a refit.
+  - Logistic regression stays on the whole train part, as in Stage 1.
+  - Limitations: LightGBM learns from 20% fewer rows than logistic regression, which makes the comparison conservative for LightGBM. The calibration rows hold about 1,700 defaults, a small sample for isotonic. The role ids are not saved: they follow from the saved train ids, the seed and the scikit-learn version pinned in uv.lock.
+- Effect on metrics, if measured: fit 172,205 rows (13,902 defaults), early stopping 21,526 (1,738), calibration 21,526 (1,737), default rate 8.07% in each. Early stopping kept 342 trees for LightGBM with the ratios.
+
+### D-12 · LightGBM categoricals: native categories · 2026-11-30
+
+- Options considered: native pandas category; one-hot as for logistic regression; both, chosen on valid
+- Choice (Andrew): native categories, fixed on the fit rows
+- Why:
+  - One feature per column under its raw name, so SHAP and the LLM layer cite ORGANIZATION_TYPE rather than one of its dummy columns.
+  - One-hot names break LightGBM 4.7.0 (checked on toy data): ":" or "," in a feature name raises LightGBMError ("Trade: type 7", "Spouse, partner"), and spaces are silently replaced by "_", even in feature_names_in_. With native categories the values live inside the model and no name has to change.
+  - The categories are learned from the fit rows only; a value not seen there becomes NaN, which LightGBM treats as missing.
+  - Limitations: native splits on a column with many values (ORGANIZATION_TYPE, 58) can overfit; LightGBM's defaults (cat_smooth=10, min_data_per_group=100) and early stopping limit this. The comparison with logistic regression changes the learner and the encoding together.
+- Effect on metrics, if measured: not measured separately (no one-hot LightGBM was fitted); LightGBM sees 120 features, 14 of them categorical, against 304 columns for logistic regression
+
+### D-13 · LightGBM missing values: native NaN and a MISSING category · 2026-11-30
+
+- Options considered: native NaN for numerics with a "MISSING" category for categoricals; the same as D-07 (median, missing indicators, "MISSING"); fully native (NaN left in the categoricals too)
+- Choice (Andrew): native NaN for numerics, no imputation and no indicators; "MISSING" category for categoricals; the D-02 flag stays
+- Why:
+  - Trees learn at each split which side missing values go to, so the signal that motivated D-07 is kept without imputation or 61 indicator columns. Median imputation would put missing applicants into the median bin and leave the indicator to undo it.
+  - In a categorical split LightGBM always sends NaN to the side of the categories it did not pick. An explicit "MISSING" category lets it group missing values (31% of OCCUPATION_TYPE) with any categories.
+  - The D-02 flag stays. For trees it duplicates the NaN in DAYS_EMPLOYED, which is harmless, but SHAP may split credit between the two.
+  - Limitation: missing values are handled differently in the two models.
+- Effect on metrics, if measured: not measured separately

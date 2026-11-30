@@ -1,17 +1,25 @@
-"""Preprocessing for the PD model: custom feature steps and the column encoder, as one Pipeline.
+"""Preprocessing for the PD models: custom feature steps and the encoders, as one Pipeline each.
+
+Two preprocessors share the same feature steps (drop, D-02 placeholder, D-04 ratios):
+
+- ``build_preprocessor`` for logistic regression: impute, scale and one-hot encode (D-07).
+- ``build_tree_preprocessor`` for LightGBM: no imputation, no scaling; numeric NaN stays NaN
+  and every non-numeric column becomes a pandas category (D-12, D-13).
 
 Decisions applied (DECISIONS.md):
 
 - D-02: DAYS_EMPLOYED = 365243 is a code for "not working": it becomes NaN plus a 0/1 flag.
 - D-03, D-08: CODE_GENDER, NAME_FAMILY_STATUS and CNT_FAM_MEMBERS never reach the model.
 - D-04: two affordability ratios, credit/income and annuity/income.
-- D-07: categoricals get their own "MISSING" category; numerics get the median plus a missing
-  indicator, except DAYS_EMPLOYED, whose only missingness is the placeholder, already flagged.
+- D-07 (logistic regression): categoricals get their own "MISSING" category; numerics get the
+  median plus a missing indicator, except DAYS_EMPLOYED, whose only missingness is the
+  placeholder, already flagged.
 - D-10: features come from application_train only.
+- D-12, D-13 (LightGBM): native categories with "MISSING" for NaN; native NaN for numerics.
 
 Everything that learns from data (medians, means and scales, categories) sits inside the
-Pipeline, so it is fitted on whatever the Pipeline is fitted on, which is train only.
-The custom steps are stateless sklearn transformers: DataFrame in, DataFrame out.
+Pipeline, so it is fitted on whatever the Pipeline is fitted on, never on valid or test.
+The custom steps are sklearn transformers: DataFrame in, DataFrame out.
 """
 
 from __future__ import annotations
@@ -27,6 +35,7 @@ from sklearn.compose import ColumnTransformer, make_column_selector
 from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.utils.validation import check_is_fitted
 
 from credit_risk.data import ID_COLUMN, TARGET_COLUMN
 
@@ -40,7 +49,7 @@ PROTECTED_COLUMNS: tuple[str, ...] = ("CODE_GENDER", "NAME_FAMILY_STATUS", "CNT_
 DAYS_EMPLOYED = "DAYS_EMPLOYED"
 DAYS_EMPLOYED_PLACEHOLDER = 365243  # D-02
 PLACEHOLDER_FLAG = "DAYS_EMPLOYED_IS_PLACEHOLDER"
-MISSING_CATEGORY = "MISSING"  # D-07
+MISSING_CATEGORY = "MISSING"  # D-07, D-13
 
 
 @dataclass(frozen=True)
@@ -129,6 +138,48 @@ class AddRatios(TransformerMixin, BaseEstimator):
         return tuple(column for r in self.ratios for column in (r.numerator, r.denominator))
 
 
+class AsCategory(TransformerMixin, BaseEstimator):
+    """Turn every non-numeric column into a pandas category whose categories are fixed in fit
+    (D-12, D-13). Numeric columns pass through unchanged, NaN included.
+
+    - NaN becomes the category ``missing`` before the cast. In a categorical split LightGBM
+      always sends NaN to the side of the categories it did not pick, so an explicit category
+      lets the model group missing values with any categories.
+    - The categories are the sorted values seen in fit plus ``missing``, so every frame gets the
+      same integer codes. A value not seen in fit becomes NaN, which LightGBM treats as missing.
+    """
+
+    def __init__(self, missing: str = MISSING_CATEGORY) -> None:
+        self.missing = missing
+
+    def fit(self, X: pd.DataFrame, y: object = None) -> AsCategory:
+        _remember_input(self, X)
+        # A plain dict, not a MappingProxyType: a fitted model must stay picklable (joblib).
+        self.categories_: dict[str, tuple[str, ...]] = {
+            str(column): tuple(sorted(set(X[column].dropna().astype(str)) | {self.missing}))
+            for column in X.select_dtypes(exclude="number").columns
+        }
+        return self
+
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
+        check_is_fitted(self, "categories_")
+        _require_frame(self, X, required=tuple(self.categories_))
+        return X.assign(
+            **{
+                column: self._encode(X[column], categories)
+                for column, categories in self.categories_.items()
+            }
+        )
+
+    def _encode(self, values: pd.Series, categories: tuple[str, ...]) -> pd.Series:
+        # The NaN mask comes from the input, so NaN is found whatever astype(str) does with it.
+        text = values.astype(str).where(values.notna(), self.missing)
+        # Unseen values are set to NaN before the cast: pandas deprecates casting values that
+        # are not among the categories (Pandas4Warning), and will raise on it.
+        known = text.where(text.isin(categories))
+        return known.astype(pd.CategoricalDtype(categories=list(categories)))
+
+
 def build_column_transformer() -> ColumnTransformer:
     """Impute, scale and one-hot encode (D-07). Column groups are chosen when it is fitted.
 
@@ -173,18 +224,31 @@ def build_column_transformer() -> ColumnTransformer:
 
 
 def build_preprocessor(*, with_ratios: bool = True) -> Pipeline:
-    """The full preprocessing Pipeline. ``with_ratios=False`` leaves out the D-04 ratios.
+    """Preprocessing for logistic regression. ``with_ratios=False`` leaves out the D-04 ratios.
 
     Columns are dropped first, so no later step can read a protected attribute.
     """
+    return Pipeline([*_feature_steps(with_ratios), ("encode", build_column_transformer())])
+
+
+def build_tree_preprocessor(*, with_ratios: bool = True) -> Pipeline:
+    """Preprocessing for LightGBM (D-12, D-13): the same feature steps, then native categories.
+
+    No imputation, no indicators and no scaling: trees split on NaN directly and do not care
+    about scale. Column names stay the raw names, so they are valid LightGBM feature names.
+    """
+    return Pipeline([*_feature_steps(with_ratios), ("categories", AsCategory())])
+
+
+def _feature_steps(with_ratios: bool) -> list[tuple[str, BaseEstimator]]:
+    # Shared by both preprocessors: drop first, then the D-02 placeholder, then the D-04 ratios.
     steps: list[tuple[str, BaseEstimator]] = [
         ("drop", DropColumns(NON_FEATURE_COLUMNS + PROTECTED_COLUMNS)),
         ("days_employed", PlaceholderToNaN()),
     ]
     if with_ratios:
         steps.append(("ratios", AddRatios()))
-    steps.append(("encode", build_column_transformer()))
-    return Pipeline(steps)
+    return steps
 
 
 def model_feature_names(preprocessor: Pipeline) -> list[str]:

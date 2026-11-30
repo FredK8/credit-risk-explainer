@@ -10,7 +10,8 @@ Everything here is stateless, so it is plain functions (CLAUDE.md). Each functio
   not pick a cutoff.
 - ``plot_reliability_curve`` and ``plot_ks`` write a PNG and return its path. They draw on a
   bare matplotlib Figure, never pyplot, so no window or notebook output appears and no figure
-  stays open.
+  stays open. ``plot_reliability_curves`` (up to three models on one plot) and
+  ``plot_ks_panels`` (one panel per model) compare models in the same style.
 - ``metric_summary`` bundles all metrics for one set of predictions, and
   ``update_metrics_json`` writes such results into reports/metrics.json.
 """
@@ -35,6 +36,7 @@ from credit_risk.data import PROJECT_ROOT
 
 # Every reported number is written here by code, never typed by hand (CLAUDE.md).
 METRICS_PATH = PROJECT_ROOT / "reports" / "metrics.json"
+FIGURES_DIR = PROJECT_ROOT / "reports" / "figures"
 
 # PD cutoffs for cutoff_table: 5% to 30% in steps of 5 points. A tuple of literals, so the default
 # cannot be changed in place and carries no float noise (np.arange gives 0.15000000000000002).
@@ -44,11 +46,16 @@ DEFAULT_CUTOFFS: tuple[float, ...] = (0.05, 0.10, 0.15, 0.20, 0.25, 0.30)
 # neutral inks for text, a recessive grid and axes.
 _SERIES_1 = "#257de0"  # blue
 _SERIES_2 = "#f47230"  # orange; below 3:1 contrast on white, so its line also gets a text label
+_SERIES_3 = "#00b894"  # aqua; below 3:1 too, so every series also has its own marker and a legend
+_SERIES = (_SERIES_1, _SERIES_2, _SERIES_3)
+# Second encoding for the reliability curves: a series is never told apart by colour alone.
+_MARKERS = ("o", "s", "^")
 _INK = "#191919"
 _SECONDARY_INK = "#666666"
 _GRID = "#e7e7e7"
 _AXIS = "#c2c2c2"
 _LINE_WIDTH = 1.0  # points, about 2 px at _DPI
+_KS_YLABEL = "Cumulative share (score ≤ x)"
 _DPI = 150
 
 
@@ -188,19 +195,48 @@ def plot_reliability_curve(
     [0, 1] into bins of equal width. Empty bins are dropped (sklearn's ``calibration_curve``), so
     there can be fewer than ``n_bins`` points; the legend gives the number drawn.
     """
-    labels, proba = _check_inputs(y_true, pd_score, both_classes=False)
-    _check_probabilities(proba)
+    return plot_reliability_curves(
+        y_true, {"Model": pd_score}, path, n_bins=n_bins, strategy=strategy
+    )
+
+
+def plot_reliability_curves(
+    y_true: npt.ArrayLike,
+    pd_scores: Mapping[str, npt.ArrayLike],
+    path: str | os.PathLike[str],
+    *,
+    n_bins: int = 10,
+    strategy: Literal["quantile", "uniform"] = "quantile",
+    title: str = "Reliability curve",
+) -> Path:
+    """Reliability curves of up to three models on the same applicants, one series per entry
+    of ``pd_scores`` (label -> predicted PD), on the same axes. Binning as in
+    ``plot_reliability_curve``; each model is binned on its own PDs. Writes a PNG to ``path``
+    and returns the path. Nothing is shown.
+
+    Three is the cap because the first three palette slots stay distinguishable in every
+    pairing, also for colour-blind readers; each series also gets its own marker.
+    """
+    if not pd_scores:
+        raise ValueError("pd_scores must name at least one model")
+    if len(pd_scores) > len(_SERIES):
+        raise ValueError(f"at most {len(_SERIES)} models fit on one plot, got {len(pd_scores)}")
+    curves = []
+    for label, pd_score in pd_scores.items():
+        labels, proba = _check_inputs(y_true, pd_score, both_classes=False)
+        _check_probabilities(proba)
+        observed, predicted = calibration_curve(labels, proba, n_bins=n_bins, strategy=strategy)
+        curves.append((label, observed, predicted))
     output = _check_png_path(path)
-    observed, predicted = calibration_curve(labels, proba, n_bins=n_bins, strategy=strategy)
     # One range for both axes, so the diagonal runs corner to corner. It stops just above the
     # data, because PDs crowd near 0 when the default rate is about 8%. The cap of 1.05 rather
     # than 1 keeps a point at a default rate of 1.0 from being cut in half by the frame.
-    highest = float(max(observed.max(), predicted.max()))
+    highest = max(float(max(observed.max(), predicted.max())) for _, observed, predicted in curves)
     limit = min(1.05, 1.1 * highest) if highest > 0 else 1.0
 
     fig, ax = _new_axes(
         (5.5, 5.8),
-        title="Reliability curve",
+        title=title,
         xlabel="Mean predicted PD in bin",
         ylabel="Observed default rate in bin",
     )
@@ -212,20 +248,23 @@ def plot_reliability_curve(
         linestyle="--",
         label="Perfect calibration",
     )
-    ax.plot(
-        predicted,
-        observed,
-        color=_SERIES_1,
-        linewidth=_LINE_WIDTH,
-        marker="o",
-        markersize=6,
-        markeredgecolor="white",
-        markeredgewidth=1,
-        label=f"Model ({predicted.size} {strategy} bins)",
-    )
+    for (label, observed, predicted), color, marker in zip(curves, _SERIES, _MARKERS):
+        ax.plot(
+            predicted,
+            observed,
+            color=color,
+            linewidth=_LINE_WIDTH,
+            marker=marker,
+            markersize=6,
+            markeredgecolor="white",
+            markeredgewidth=1,
+            label=f"{label} ({predicted.size} {strategy} bins)",
+        )
     ax.set_xlim(0, limit)
     ax.set_ylim(0, limit)
-    _add_legend(fig, ncols=2)
+    # Model labels can be long ("lightgbm + isotonic (8 quantile bins)"): two side by side
+    # would be cut off at the figure edge, so several models get one legend row each.
+    _add_legend(fig, ncols=2 if len(curves) == 1 else 1)
     return _save_png(fig, output)
 
 
@@ -243,6 +282,53 @@ def plot_ks(
     """
     labels, scores = _check_inputs(y_true, y_score, both_classes=True)
     output = _check_png_path(path)
+    fig, ax = _new_axes(
+        (6.4, 4.8),
+        title="",
+        xlabel="Score (predicted PD)",
+        ylabel=_KS_YLABEL,
+    )
+    ks, at = _draw_ks(ax, labels, scores)
+    ax.set_title(f"KS plot: KS = {ks:.3f} at score {at:.3f}", color=_INK, loc="left")
+    _add_legend(fig, ncols=3)
+    return _save_png(fig, output)
+
+
+def plot_ks_panels(
+    y_true: npt.ArrayLike,
+    scores: Mapping[str, npt.ArrayLike],
+    path: str | os.PathLike[str],
+) -> Path:
+    """KS plots of several models on the same applicants, one panel per entry of ``scores``
+    (label -> score), side by side with a shared y axis. Each panel is drawn as in ``plot_ks``.
+    Writes a PNG to ``path`` and returns the path. Nothing is shown.
+    """
+    if not scores:
+        raise ValueError("scores must name at least one model")
+    checked = {
+        label: _check_inputs(y_true, score, both_classes=True) for label, score in scores.items()
+    }
+    output = _check_png_path(path)
+    fig = Figure(figsize=(5.2 * len(checked), 4.8), layout="constrained")
+    axes = fig.subplots(1, len(checked), sharey=True, squeeze=False)[0]
+    for index, (ax, (label, (labels, model_scores))) in enumerate(zip(axes, checked.items())):
+        _style_axes(
+            ax,
+            title="",
+            xlabel="Score (predicted PD)",
+            ylabel=_KS_YLABEL if index == 0 else "",
+        )
+        ks, at = _draw_ks(ax, labels, model_scores)
+        ax.set_title(f"{label}: KS = {ks:.3f} at {at:.3f}", color=_INK, loc="left")
+    # The panels share their line styles, so the legend takes the first panel's entries only.
+    _add_legend(fig, ncols=3, axes=axes[0])
+    return _save_png(fig, output)
+
+
+def _draw_ks(
+    ax: Axes, labels: npt.NDArray[np.int_], scores: npt.NDArray[np.float64]
+) -> tuple[float, float]:
+    """Draw both cumulative shares and the KS gap on ``ax``; return the KS and its score."""
     grid, share_goods, share_bads = _cumulative_shares(labels, scores)
     gaps = np.abs(share_goods - share_bads)
     best = int(np.argmax(gaps))  # argmax returns the first maximum, i.e. the lowest score
@@ -251,12 +337,6 @@ def plot_ks(
     high = float(max(share_goods[best], share_bads[best]))
     low = float(min(share_goods[best], share_bads[best]))
 
-    fig, ax = _new_axes(
-        (6.4, 4.8),
-        title=f"KS plot: KS = {ks:.3f} at score {at:.3f}",
-        xlabel="Score (predicted PD)",
-        ylabel="Cumulative share (score ≤ x)",
-    )
     # Each line starts from 0 at the lowest score, so its first jump is drawn too.
     steps_x = np.concatenate(([grid[0]], grid))
     for label, share, color in (
@@ -293,8 +373,7 @@ def plot_ks(
             color=_SECONDARY_INK,
         )
     ax.set_ylim(0, 1.02)
-    _add_legend(fig, ncols=3)
-    return _save_png(fig, output)
+    return ks, at
 
 
 def _check_inputs(
@@ -364,6 +443,11 @@ def _new_axes(
     # freed once the plot function returns.
     fig = Figure(figsize=figsize, layout="constrained")
     ax: Axes = fig.subplots()
+    _style_axes(ax, title=title, xlabel=xlabel, ylabel=ylabel)
+    return fig, ax
+
+
+def _style_axes(ax: Axes, *, title: str, xlabel: str, ylabel: str) -> None:
     ax.set_title(title, color=_INK, loc="left")
     ax.set_xlabel(xlabel, color=_SECONDARY_INK)
     ax.set_ylabel(ylabel, color=_SECONDARY_INK)
@@ -372,12 +456,19 @@ def _new_axes(
     ax.spines[["top", "right"]].set_visible(False)
     ax.spines[["left", "bottom"]].set_color(_AXIS)
     ax.tick_params(color=_AXIS, labelcolor=_SECONDARY_INK)
-    return fig, ax
 
 
-def _add_legend(fig: Figure, *, ncols: int) -> None:
-    # Below the plot, outside the axes, so it can never cover a line or a label.
-    fig.legend(loc="outside lower center", ncols=ncols, frameon=False, labelcolor=_SECONDARY_INK)
+def _add_legend(fig: Figure, *, ncols: int, axes: Axes | None = None) -> None:
+    # Below the plot, outside the axes, so it can never cover a line or a label. With ``axes``
+    # only that panel's entries are listed; otherwise every panel's.
+    handles = axes.get_legend_handles_labels() if axes is not None else ()
+    fig.legend(
+        *handles,
+        loc="outside lower center",
+        ncols=ncols,
+        frameon=False,
+        labelcolor=_SECONDARY_INK,
+    )
 
 
 def _save_png(fig: Figure, output: Path) -> Path:

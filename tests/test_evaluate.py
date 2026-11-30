@@ -24,7 +24,9 @@ from credit_risk.evaluate import (
     ks_statistic,
     metric_summary,
     plot_ks,
+    plot_ks_panels,
     plot_reliability_curve,
+    plot_reliability_curves,
     pr_auc,
     roc_auc,
     update_metrics_json,
@@ -327,6 +329,52 @@ def test_plots_leave_no_pyplot_figure_open(tmp_path: Path, toy_pd: ToyData) -> N
     plot_ks(y, pd_score, tmp_path / "ks.png")
     # An open pyplot figure is what a notebook displays at the end of a cell.
     assert plt.get_fignums() == []
+
+
+def test_reliability_curves_of_three_models_write_a_png(tmp_path: Path, toy_pd: ToyData) -> None:
+    y, pd_score = toy_pd
+    path = tmp_path / "calibration.png"
+    pds = {"calibrated": pd_score, "too high": np.sqrt(pd_score), "too low": pd_score / 2}
+    assert plot_reliability_curves(y, pds, path, title="Three models") == path
+    assert_png_written(path)
+
+
+@pytest.mark.parametrize(
+    ("n_models", "message"),
+    [pytest.param(0, "at least one", id="none"), pytest.param(4, "at most 3", id="four")],
+)
+def test_reliability_curves_reject_too_few_or_too_many_models(
+    tmp_path: Path, toy_pd: ToyData, n_models: int, message: str
+) -> None:
+    y, pd_score = toy_pd
+    with pytest.raises(ValueError, match=message):
+        plot_reliability_curves(
+            y, {f"m{i}": pd_score for i in range(n_models)}, tmp_path / "calibration.png"
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_reliability_curves_reject_a_model_of_the_wrong_length(
+    tmp_path: Path, toy_pd: ToyData
+) -> None:
+    y, pd_score = toy_pd
+    with pytest.raises(ValueError, match="same non-zero length"):
+        plot_reliability_curves(y, {"ok": pd_score, "short": pd_score[:-1]}, tmp_path / "c.png")
+
+
+def test_ks_panels_write_a_png(tmp_path: Path, toy_pd: ToyData) -> None:
+    y, pd_score = toy_pd
+    path = tmp_path / "ks.png"
+    assert plot_ks_panels(y, {"model a": pd_score, "model b": pd_score**2}, path) == path
+    assert_png_written(path)
+
+
+def test_ks_panels_reject_no_models_and_one_class(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="at least one"):
+        plot_ks_panels([0, 1], {}, tmp_path / "ks.png")
+    with pytest.raises(ValueError, match="both classes"):
+        plot_ks_panels([1, 1], {"model": [0.2, 0.4]}, tmp_path / "ks.png")
+    assert list(tmp_path.iterdir()) == []
 
 
 # --- metric_summary and update_metrics_json ---

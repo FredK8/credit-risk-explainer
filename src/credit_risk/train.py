@@ -4,10 +4,20 @@ Stage 1 is the logistic regression baseline: Pipeline(preprocess, LogisticRegres
 class_weight=None (D-06) and C = 1.0 (D-09). Two variants are fitted for comparison only:
 without the D-04 ratios, and with class_weight="balanced". Neither is used downstream.
 
+Stage 2 adds LightGBM with native categories and native NaN (D-12, D-13), no class weights
+(D-06), modest fixed parameters and early stopping, plus a sigmoid and an isotonic calibrator
+for it. Rows used by each step:
+
+- logistic regression: fitted on the whole D-05 train part, as in Stage 1;
+- LightGBM (categories and trees): the ``fit`` role of the train part (D-11, 80%);
+- LightGBM early stopping: the ``early_stopping`` role (10%);
+- calibrators: the ``calibration`` role (10%);
+- every reported metric and figure: the D-05 valid part, on which nothing is fitted.
+
 Only the train and valid parts are loaded; the test part is not touched before Stage 8.
 
 Usage: ``uv run python -m credit_risk.train`` (after ``python -m credit_risk.split``) writes
-the validation metrics to ``reports/metrics.json``.
+the validation metrics to ``reports/metrics.json`` and the figures to ``reports/figures/``.
 """
 
 from __future__ import annotations
@@ -15,12 +25,17 @@ from __future__ import annotations
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Literal
 
+import lightgbm as lgb
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.exceptions import ConvergenceWarning
+from sklearn.frozen import FrozenEstimator
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
@@ -32,20 +47,72 @@ from credit_risk.data import (
     DataPaths,
     ParquetStore,
 )
-from credit_risk.evaluate import METRICS_PATH, metric_summary, update_metrics_json
-from credit_risk.features import build_preprocessor, count_missing_indicators, model_feature_names
-from credit_risk.split import DataSplit, SplitStore, select_rows
+from credit_risk.evaluate import (
+    FIGURES_DIR,
+    METRICS_PATH,
+    brier,
+    metric_summary,
+    plot_ks_panels,
+    plot_reliability_curves,
+    update_metrics_json,
+)
+from credit_risk.features import (
+    build_preprocessor,
+    build_tree_preprocessor,
+    count_missing_indicators,
+    model_feature_names,
+)
+from credit_risk.split import (
+    ROLES,
+    TRAIN_ROLES_SPEC,
+    DataSplit,
+    SplitStore,
+    TrainRoles,
+    role_summary,
+    select_rows,
+    split_train_roles,
+)
 
 SEED = 42
 LOGREG_C = 1.0  # D-09: sklearn's default L2 strength, not tuned
 # Enough iterations for lbfgs to converge on ~215k rows; it does not change the optimum.
-# A fit that still does not converge raises instead of being reported (see run_experiment).
+# A fit that still does not converge raises instead of being reported (see fit_logreg).
 MAX_ITER = 1000
+
+# Modest fixed LightGBM parameters, not tuned. n_estimators is only a ceiling: early stopping
+# picks the number of trees. No class_weight, is_unbalance or scale_pos_weight (D-06).
+# Read-only (MappingProxyType), so no caller can change the parameters of later fits.
+LIGHTGBM_PARAMS: Mapping[str, Any] = MappingProxyType(
+    {
+        "objective": "binary",
+        "learning_rate": 0.05,
+        "n_estimators": 5000,
+        "num_leaves": 31,
+        "min_child_samples": 100,
+        "subsample": 0.8,
+        "subsample_freq": 1,
+        "colsample_bytree": 0.8,
+        "reg_lambda": 1.0,
+        "random_state": SEED,
+        "deterministic": True,
+        "force_col_wise": True,
+        "verbose": -1,
+    }
+)
+# Stop when binary log loss on the early-stopping rows has not improved for this many trees.
+# Log loss is a proper scoring rule, so the stopping point also suits the probabilities.
+EARLY_STOPPING_ROUNDS = 100
+
+CalibrationMethod = Literal["sigmoid", "isotonic"]
+CALIBRATION_METHODS: tuple[CalibrationMethod, ...] = ("sigmoid", "isotonic")
+
+Classifier = Pipeline | CalibratedClassifierCV
 
 
 @dataclass(frozen=True)
 class Experiment:
-    """One model variant: its name in metrics.json and how it differs from the baseline."""
+    """One logistic regression variant: its name in metrics.json and how it differs from the
+    baseline."""
 
     name: str
     class_weight: Literal["balanced"] | None = None
@@ -65,6 +132,26 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "logreg_balanced",
         class_weight="balanced",
         note="comparison only: D-06 keeps class_weight=None; not used downstream",
+    ),
+)
+
+
+@dataclass(frozen=True)
+class LightGBMExperiment:
+    """One LightGBM variant: its name in metrics.json and whether it has the D-04 ratios."""
+
+    name: str
+    with_ratios: bool = True
+    note: str = ""
+
+
+LIGHTGBM = LightGBMExperiment("lightgbm")
+LIGHTGBM_EXPERIMENTS: tuple[LightGBMExperiment, ...] = (
+    LIGHTGBM,
+    LightGBMExperiment(
+        "lightgbm_no_ratios",
+        with_ratios=False,
+        note="D-04 check: LightGBM without CREDIT_TO_INCOME and ANNUITY_TO_INCOME",
     ),
 )
 
@@ -100,24 +187,28 @@ def train_and_valid_rows(
     return select_rows(application, split.train), select_rows(application, split.valid)
 
 
-def predict_pd(model: Pipeline, features: pd.DataFrame) -> npt.NDArray[np.float64]:
+def predict_pd(model: Classifier, features: pd.DataFrame) -> npt.NDArray[np.float64]:
     """Predicted probability of default (the probability of class 1)."""
     default_column = list(model.classes_).index(1)
     proba: npt.NDArray[np.float64] = model.predict_proba(features)[:, default_column]
     return proba
 
 
-def run_experiment(
-    experiment: Experiment, train_rows: pd.DataFrame, valid_rows: pd.DataFrame
-) -> dict[str, Any]:
-    """Fit on train, score valid, and return a JSON-ready result for metrics.json."""
-    x_train, y_train = features_and_target(train_rows)
-    x_valid, y_valid = features_and_target(valid_rows)
+def fit_logreg(experiment: Experiment, train_rows: pd.DataFrame) -> Pipeline:
+    """Fit preprocessing and logistic regression on ``train_rows``."""
     model = build_model(experiment)
     with warnings.catch_warnings():
         # Turn sklearn's warning into an error: an unconverged fit must not be reported.
         warnings.simplefilter("error", ConvergenceWarning)
-        model.fit(x_train, y_train)
+        model.fit(*features_and_target(train_rows))
+    return model
+
+
+def logreg_result(
+    experiment: Experiment, model: Pipeline, valid_rows: pd.DataFrame
+) -> dict[str, Any]:
+    """A JSON-ready entry for metrics.json: the fitted model's config and valid metrics."""
+    x_valid, y_valid = features_and_target(valid_rows)
     names = model_feature_names(model.named_steps["preprocess"])
     result: dict[str, Any] = {
         "config": {
@@ -136,40 +227,236 @@ def run_experiment(
     return result
 
 
+def run_experiment(
+    experiment: Experiment, train_rows: pd.DataFrame, valid_rows: pd.DataFrame
+) -> dict[str, Any]:
+    """Fit on train, score valid, and return a JSON-ready result for metrics.json."""
+    return logreg_result(experiment, fit_logreg(experiment, train_rows), valid_rows)
+
+
+def fit_lightgbm(
+    experiment: LightGBMExperiment, fit_rows: pd.DataFrame, early_stopping_rows: pd.DataFrame
+) -> Pipeline:
+    """Fit the tree preprocessor and LightGBM on ``fit_rows``, stopping early on
+    ``early_stopping_rows``; return both as one fitted Pipeline.
+
+    Pipeline.fit cannot pass the early-stopping rows through a preprocessor it is still
+    fitting, so the two steps are fitted one after the other here: the preprocessor learns its
+    categories from ``fit_rows`` only and then transforms both frames. Valid rows are not an
+    argument, so they cannot reach the fit.
+    """
+    x_fit, y_fit = features_and_target(fit_rows)
+    x_stop, y_stop = features_and_target(early_stopping_rows)
+    preprocess = build_tree_preprocessor(with_ratios=experiment.with_ratios).fit(x_fit)
+    booster = lgb.LGBMClassifier(**LIGHTGBM_PARAMS)
+    booster.fit(
+        preprocess.transform(x_fit),
+        y_fit,
+        eval_X=preprocess.transform(x_stop),
+        eval_y=y_stop,
+        callbacks=[lgb.early_stopping(EARLY_STOPPING_ROUNDS, verbose=False)],
+    )
+    if booster.best_iteration_ >= LIGHTGBM_PARAMS["n_estimators"]:
+        # Like an unconverged logistic regression: the ceiling, not the data, set the size.
+        raise RuntimeError("early stopping never stopped: raise the n_estimators ceiling")
+    return Pipeline([("preprocess", preprocess), ("model", booster)])
+
+
+def lightgbm_result(
+    experiment: LightGBMExperiment, model: Pipeline, valid_rows: pd.DataFrame
+) -> dict[str, Any]:
+    """A JSON-ready entry for metrics.json: config, rows used, model size and valid metrics."""
+    x_valid, y_valid = features_and_target(valid_rows)
+    booster = model.named_steps["model"]
+    result: dict[str, Any] = {
+        "config": {
+            "with_ratios": experiment.with_ratios,
+            "params": dict(LIGHTGBM_PARAMS),
+            "early_stopping_rounds": EARLY_STOPPING_ROUNDS,
+            "early_stopping_metric": "binary_logloss",
+            "categoricals": "native pandas category, MISSING for NaN (D-12, D-13)",
+            "numeric_missing": "native NaN, no imputation, no indicators (D-13)",
+        },
+        "rows": {
+            "fit": "train_roles.fit",
+            "early_stopping": "train_roles.early_stopping",
+            "metrics": "split.valid",
+        },
+        "n_features": int(booster.n_features_in_),
+        "n_categorical": len(model.named_steps["preprocess"].named_steps["categories"].categories_),
+        "best_iteration": int(booster.best_iteration_),
+        "valid": metric_summary(y_valid, predict_pd(model, x_valid)),
+    }
+    if experiment.note:
+        result["note"] = experiment.note
+    return result
+
+
+def fit_calibrator(
+    model: Pipeline, method: CalibrationMethod, calibration_rows: pd.DataFrame
+) -> CalibratedClassifierCV:
+    """Fit a calibrator for the already fitted ``model`` on ``calibration_rows``.
+
+    FrozenEstimator keeps the model as it is; only the calibrator is fitted, on all the given
+    rows. It works on the model's decision_function, which for LightGBM is the log-odds, so
+    "sigmoid" is Platt scaling of the log-odds and "isotonic" a monotone step function of them.
+    """
+    if method not in CALIBRATION_METHODS:
+        raise ValueError(f"method must be one of {CALIBRATION_METHODS}, got {method!r}")
+    calibrated = CalibratedClassifierCV(FrozenEstimator(model), method=method)
+    return calibrated.fit(*features_and_target(calibration_rows))
+
+
+def calibration_result(
+    method: CalibrationMethod,
+    calibrated: CalibratedClassifierCV,
+    calibration_rows: pd.DataFrame,
+    valid_rows: pd.DataFrame,
+) -> dict[str, Any]:
+    """A JSON-ready entry for one calibrated model.
+
+    Besides the valid metrics it gives the Brier score on the calibration rows, before and after
+    calibration. The calibrator was fitted on those rows, so a gain there that does not carry
+    over to valid is overfitting.
+    """
+    x_cal, y_cal = features_and_target(calibration_rows)
+    x_valid, y_valid = features_and_target(valid_rows)
+    base_model = calibrated.estimator.estimator  # the model inside FrozenEstimator
+    result: dict[str, Any] = {
+        "config": {"method": method, "base_model": LIGHTGBM.name, "input": "log-odds"},
+        "rows": {"calibrator_fit": "train_roles.calibration", "metrics": "split.valid"},
+        "brier_on_calibration_rows": {
+            "uncalibrated": brier(y_cal, predict_pd(base_model, x_cal)),
+            "calibrated": brier(y_cal, predict_pd(calibrated, x_cal)),
+        },
+        "valid": metric_summary(y_valid, predict_pd(calibrated, x_valid)),
+    }
+    if method == "isotonic":
+        # The number of steps the isotonic fit kept: its effective number of parameters.
+        steps = calibrated.calibrated_classifiers_[0].calibrators[0].X_thresholds_
+        result["n_isotonic_steps"] = int(len(steps))
+    return result
+
+
 def with_gini_deltas(
     results: Mapping[str, Mapping[str, Any]], baseline: str = BASELINE.name
 ) -> dict[str, dict[str, Any]]:
     """Copy of ``results`` where every non-baseline entry gets its validation Gini minus the
     baseline's, so the comparison in the report comes from code too."""
-    baseline_gini = results[baseline]["valid"]["gini"]
     updated: dict[str, dict[str, Any]] = {}
     for name, result in results.items():
         entry = dict(result)
         if name != baseline:
-            entry["gini_minus_baseline"] = result["valid"]["gini"] - baseline_gini
+            entry["gini_minus_baseline"] = gini_delta(results, name, baseline)
         updated[name] = entry
     return updated
 
 
+def gini_delta(results: Mapping[str, Mapping[str, Any]], name: str, reference: str) -> float:
+    """Validation Gini of ``name`` minus that of ``reference``."""
+    return float(results[name]["valid"]["gini"] - results[reference]["valid"]["gini"])
+
+
+def train_roles_entry(roles: TrainRoles, train_rows: pd.DataFrame) -> dict[str, Any]:
+    """The D-11 roles for metrics.json: how they were drawn and their row and default counts."""
+    return {
+        "spec": {
+            "of": "split.train",
+            "early_stopping_share": TRAIN_ROLES_SPEC.valid_share,
+            "calibration_share": TRAIN_ROLES_SPEC.test_share,
+            "seed": TRAIN_ROLES_SPEC.seed,
+            "stratify": TARGET_COLUMN,
+            "decision": "D-11",
+        },
+        **role_summary(roles, train_rows),
+    }
+
+
 def main() -> None:
-    """Fit the Stage 1 experiments and write their validation metrics; print aggregates only."""
+    """Fit the Stage 1 and Stage 2 models, write their validation metrics and the figures;
+    print aggregates only."""
     paths = DataPaths.default()
     application = ParquetStore(paths.processed_dir).load(APPLICATION_TRAIN)
     split = SplitStore(paths.processed_dir).load()
     train_rows, valid_rows = train_and_valid_rows(application, split)
-    results = with_gini_deltas(
-        {exp.name: run_experiment(exp, train_rows, valid_rows) for exp in EXPERIMENTS}
-    )
-    update_metrics_json(METRICS_PATH, results)
+    roles = split_train_roles(train_rows)
+    fit_rows, stop_rows, cal_rows = (select_rows(train_rows, roles.ids(role)) for role in ROLES)
 
-    print(f"{'valid':<17} {'AUC':>6} {'Gini':>6} {'KS':>6} {'PR-AUC':>6} {'Brier':>6} {'mean PD':>7} {'obs':>6}")
+    logreg = {exp.name: fit_logreg(exp, train_rows) for exp in EXPERIMENTS}
+    lightgbm = {exp.name: fit_lightgbm(exp, fit_rows, stop_rows) for exp in LIGHTGBM_EXPERIMENTS}
+    calibrated = {
+        f"{LIGHTGBM.name}_{method}": fit_calibrator(lightgbm[LIGHTGBM.name], method, cal_rows)
+        for method in CALIBRATION_METHODS
+    }
+    results = with_gini_deltas(
+        {
+            **{exp.name: logreg_result(exp, logreg[exp.name], valid_rows) for exp in EXPERIMENTS},
+            **{
+                exp.name: lightgbm_result(exp, lightgbm[exp.name], valid_rows)
+                for exp in LIGHTGBM_EXPERIMENTS
+            },
+            **{
+                f"{LIGHTGBM.name}_{method}": calibration_result(
+                    method, calibrated[f"{LIGHTGBM.name}_{method}"], cal_rows, valid_rows
+                )
+                for method in CALIBRATION_METHODS
+            },
+        }
+    )
+    results["lightgbm_no_ratios"]["gini_minus_lightgbm"] = gini_delta(
+        results, "lightgbm_no_ratios", LIGHTGBM.name
+    )
+    update_metrics_json(METRICS_PATH, {"train_roles": train_roles_entry(roles, train_rows), **results})
+
+    x_valid, y_valid = features_and_target(valid_rows)
+    models: dict[str, Classifier] = {BASELINE.name: logreg[BASELINE.name], **lightgbm, **calibrated}
+    valid_pd = {name: predict_pd(model, x_valid) for name, model in models.items()}
+    figures = (
+        plot_reliability_curves(
+            y_valid,
+            {name: valid_pd[name] for name in (BASELINE.name, LIGHTGBM.name)},
+            FIGURES_DIR / "calibration.png",
+            title="Reliability on valid",
+        ),
+        plot_ks_panels(
+            y_valid,
+            {name: valid_pd[name] for name in (BASELINE.name, LIGHTGBM.name)},
+            FIGURES_DIR / "ks.png",
+        ),
+        plot_reliability_curves(
+            y_valid,
+            {
+                "lightgbm, uncalibrated": valid_pd[LIGHTGBM.name],
+                "lightgbm + sigmoid": valid_pd["lightgbm_sigmoid"],
+                "lightgbm + isotonic": valid_pd["lightgbm_isotonic"],
+            },
+            FIGURES_DIR / "calibration_lightgbm.png",
+            title="LightGBM calibration on valid",
+        ),
+    )
+    _print_report(roles, train_rows, results, figures)
+
+
+def _print_report(
+    roles: TrainRoles,
+    train_rows: pd.DataFrame,
+    results: Mapping[str, Mapping[str, Any]],
+    figures: tuple[Path, ...],
+) -> None:
+    for role, counts in role_summary(roles, train_rows).items():
+        print(f"{role:>15}: {counts['n_rows']:>7,} rows, {counts['n_defaults']:>6,} defaults")
+    print(f"{'valid':<19} {'AUC':>6} {'Gini':>6} {'KS':>6} {'PR-AUC':>6} {'Brier':>6} {'mean PD':>7} {'obs':>6}")
     for name, result in results.items():
         m = result["valid"]
         print(
-            f"{name:<17} {m['roc_auc']:6.4f} {m['gini']:6.4f} {m['ks']:6.4f} {m['pr_auc']:6.4f} "
+            f"{name:<19} {m['roc_auc']:6.4f} {m['gini']:6.4f} {m['ks']:6.4f} {m['pr_auc']:6.4f} "
             f"{m['brier']:6.4f} {m['mean_pd']:7.4f} {m['observed_default_rate']:6.4f}"
         )
+    for experiment in LIGHTGBM_EXPERIMENTS:
+        print(f"{experiment.name}: best iteration {results[experiment.name]['best_iteration']}")
     print(f"metrics -> {METRICS_PATH.relative_to(PROJECT_ROOT)}")
+    for figure in figures:
+        print(f"figure  -> {figure.relative_to(PROJECT_ROOT)}")
 
 
 if __name__ == "__main__":
