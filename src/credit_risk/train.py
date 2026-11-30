@@ -1,39 +1,7 @@
-"""Model training on the D-05 split: fit on train, measure on validation.
+"""Model training on the D-05 split: fit on train, measure on validation, save the D-14 model.
 
-Stage 1 is the logistic regression baseline: Pipeline(preprocess, LogisticRegression) with
-class_weight=None (D-06) and C = 1.0 (D-09). Two variants are fitted for comparison only:
-without the D-04 ratios, and with class_weight="balanced". Neither is used downstream.
-
-Stage 2 adds LightGBM with native categories and native NaN (D-12, D-13), no class weights
-(D-06), modest fixed parameters and early stopping, plus a sigmoid and an isotonic calibrator
-for it. Rows used by each step:
-
-- logistic regression: fitted on the whole D-05 train part, as in Stage 1;
-- LightGBM (categories and trees): the ``fit`` role of the train part (D-11, 80%);
-- LightGBM early stopping: the ``early_stopping`` role (10%);
-- calibrators: the ``calibration`` role (10%);
-- every reported metric and figure: the D-05 valid part, on which nothing is fitted.
-
-A paired bootstrap on the valid PDs then compares lightgbm with logreg_baseline and with
-lightgbm_no_ratios ("comparisons" in metrics.json). Its intervals cover the sampling of the valid
-rows only, not the randomness of training.
-
-Stage 3 adds ``lightgbm_with_bureau``: the D-14 settings, split and D-11 roles, plus the four
-bureau features of Andrew's ``sql/bureau_features.sql`` and the flag has_bureau. Only train and
-valid applicants (and their bureau records) are joined, so no test row is read. It is skipped
-with a message while the SQL file is empty; its valid metrics and a paired bootstrap against
-the D-14 model go to metrics.json["lightgbm_with_bureau"].
-
-Only the train and valid parts are loaded; the test part is not touched before Stage 8.
-
-The model chosen in D-14 (``lightgbm``, uncalibrated per D-15) is saved with ``ModelStore`` to
-``models/`` (gitignored, D-16), so explain.py and tools.py use exactly the fitted object whose
-metrics are reported.
-
-Usage: ``uv run python -m credit_risk.train`` (after ``python -m credit_risk.split``) writes
-the validation metrics to ``reports/metrics.json``, the figures to ``reports/figures/`` and
-the D-14 model to ``models/``. ``--bureau-only`` runs just the Stage 3 experiment against the
-saved D-14 model and leaves every other section of metrics.json as it is.
+Logistic regression and LightGBM on the D-11 roles, calibrators (D-15), paired bootstraps and
+the bureau experiment (D-19); test is never loaded. ``python -m credit_risk.train``.
 """
 
 from __future__ import annotations
@@ -110,13 +78,10 @@ from credit_risk.split import (
 
 SEED = 42
 LOGREG_C = 1.0  # D-09: sklearn's default L2 strength, not tuned
-# Enough iterations for lbfgs to converge on ~215k rows; it does not change the optimum.
-# A fit that still does not converge raises instead of being reported (see fit_logreg).
+# Enough for lbfgs to converge on ~215k rows; a fit that still does not converge raises.
 MAX_ITER = 1000
 
-# Modest fixed LightGBM parameters, not tuned. n_estimators is only a ceiling: early stopping
-# picks the number of trees. No class_weight, is_unbalance or scale_pos_weight (D-06).
-# Read-only (MappingProxyType), so no caller can change the parameters of later fits.
+# Fixed, untuned parameters without class weights (D-06); early stopping picks the tree count.
 LIGHTGBM_PARAMS: Mapping[str, Any] = MappingProxyType(
     {
         "objective": "binary",
@@ -134,14 +99,13 @@ LIGHTGBM_PARAMS: Mapping[str, Any] = MappingProxyType(
         "verbose": -1,
     }
 )
-# Stop when binary log loss on the early-stopping rows has not improved for this many trees.
-# Log loss is a proper scoring rule, so the stopping point also suits the probabilities.
+# Stops on binary log loss, a proper scoring rule, so the stopping point also suits the PDs.
 EARLY_STOPPING_ROUNDS = 100
 
 CalibrationMethod = Literal["sigmoid", "isotonic"]
 CALIBRATION_METHODS: tuple[CalibrationMethod, ...] = ("sigmoid", "isotonic")
 
-Classifier = Pipeline | CalibratedClassifierCV
+type Classifier = Pipeline | CalibratedClassifierCV
 
 
 @dataclass(frozen=True)
@@ -174,7 +138,7 @@ EXPERIMENTS: tuple[Experiment, ...] = (
 @dataclass(frozen=True)
 class LightGBMExperiment:
     """One LightGBM variant: its name in metrics.json, whether it has the D-04 ratios, and how
-    the Stage 3 bureau features are treated (None: no bureau features)."""
+    the bureau features are treated (None: no bureau features)."""
 
     name: str
     with_ratios: bool = True
@@ -189,10 +153,7 @@ LIGHTGBM_NO_RATIOS = LightGBMExperiment(
     note="D-04 check: LightGBM without CREDIT_TO_INCOME and ANNUITY_TO_INCOME",
 )
 LIGHTGBM_EXPERIMENTS: tuple[LightGBMExperiment, ...] = (LIGHTGBM, LIGHTGBM_NO_RATIOS)
-# D-19: the experiment uses the values exactly as the SQL returns them: missing for applicants
-# without bureau records (has_bureau = 0 tells them apart), negative and missing debts kept,
-# because each recoding merges groups with different default rates. LightGBM splits on NaN
-# natively (D-13), so this needs no extra rule. The model itself stays the D-14 one.
+# D-19: bureau values exactly as the SQL returns them; LightGBM splits on NaN natively (D-13).
 BUREAU_AS_RETURNED = BureauOptions(no_history="nan", negative_debt="keep", missing_debt="nan")
 LIGHTGBM_WITH_BUREAU = LightGBMExperiment(
     "lightgbm_with_bureau",
@@ -214,9 +175,8 @@ COMPARISON_METRICS: Mapping[str, Metric] = MappingProxyType(
 )
 BOOTSTRAP_RESAMPLES = 2000
 
-# D-16: fitted models are saved here; the folder is gitignored.
-MODELS_DIR = PROJECT_ROOT / "models"
-# A pickle only loads safely with the versions that wrote it, so these are recorded and checked.
+MODELS_DIR = PROJECT_ROOT / "models"  # D-16; gitignored
+# A pickle loads safely only with the versions that wrote it, so these are recorded and checked.
 PICKLED_PACKAGES: tuple[str, ...] = ("joblib", "lightgbm", "numpy", "pandas", "scikit-learn")
 
 
@@ -226,6 +186,23 @@ def installed_versions() -> dict[str, str]:
         "python": platform.python_version(),
         **{package: importlib.metadata.version(package) for package in PICKLED_PACKAGES},
     }
+
+
+def versions_match(saved: Mapping[str, str] | None, installed: Mapping[str, str]) -> bool:
+    """Whether a pickle written with the ``saved`` versions may be loaded with ``installed``:
+    the same entries, Python equal in major.minor and every package exactly equal."""
+    if saved is None or set(saved) != set(installed):
+        return False
+    return all(
+        _major_minor(saved[name]) == _major_minor(version)
+        if name == "python"
+        else saved[name] == version
+        for name, version in installed.items()
+    )
+
+
+def _major_minor(version: str) -> str:
+    return ".".join(version.split(".")[:2])
 
 
 class ModelStore:
@@ -246,7 +223,7 @@ class ModelStore:
         return self._models_dir / f"{name}.joblib", self._models_dir / f"{name}.json"
 
     def save(self, name: str, model: Pipeline, card: Mapping[str, Any]) -> Path:
-        """Write ``model`` and its card (with the installed versions added); return the pickle path."""
+        """Write ``model`` and its card (with the installed versions); return the pickle path."""
         model_path, card_path = self.paths(name)
         model_path.parent.mkdir(parents=True, exist_ok=True)
         text = json.dumps({**card, "versions": installed_versions()}, indent=2, allow_nan=False)
@@ -268,7 +245,7 @@ class ModelStore:
         """The fitted model saved as ``name``, after checking that the versions match."""
         card = self.card(name)
         installed = installed_versions()
-        if card.get("versions") != installed:
+        if not versions_match(card.get("versions"), installed):
             raise RuntimeError(
                 f"models/{name}.joblib was written with {card.get('versions')}, but "
                 f"{installed} is installed: rerun `uv run python -m credit_risk.train`"
@@ -282,7 +259,7 @@ def lightgbm_card(
     experiment: LightGBMExperiment, model: Pipeline, result: Mapping[str, Any]
 ) -> dict[str, Any]:
     """The card saved with a LightGBM model: decision, rows, size, features and valid Gini.
-    explain.py compares that Gini with metrics.json, so a stale pickle cannot go unnoticed."""
+    check_reported_model compares that Gini with metrics.json, so a stale pickle is caught."""
     booster = model.named_steps["model"]
     return {
         "name": experiment.name,
@@ -297,7 +274,8 @@ def lightgbm_card(
 
 
 def build_model(experiment: Experiment) -> Pipeline:
-    """Preprocessing and logistic regression in one Pipeline, so fit() fits both on the same data."""
+    """Preprocessing and logistic regression in one Pipeline, so fit() fits both on the same
+    data."""
     return Pipeline(
         [
             ("preprocess", build_preprocessor(with_ratios=experiment.with_ratios)),
@@ -478,7 +456,7 @@ def calibration_result(
     if method == "isotonic":
         # The number of steps the isotonic fit kept: its effective number of parameters.
         steps = calibrated.calibrated_classifiers_[0].calibrators[0].X_thresholds_
-        result["n_isotonic_steps"] = int(len(steps))
+        result["n_isotonic_steps"] = len(steps)
     return result
 
 
@@ -570,7 +548,11 @@ def rows_with_bureau(
 def bureau_coverage(rows: pd.DataFrame, ids: Sequence[int]) -> dict[str, float | int]:
     """How many of the applicants ``ids`` have bureau records, JSON-ready."""
     flags = select_rows(rows, ids)[HAS_BUREAU]
-    return {"n_rows": int(len(flags)), "n_with_bureau": int(flags.sum()), "share_with_bureau": float(flags.mean())}
+    return {
+        "n_rows": len(flags),
+        "n_with_bureau": int(flags.sum()),
+        "share_with_bureau": float(flags.mean()),
+    }
 
 
 def run_bureau_experiment(
@@ -599,7 +581,9 @@ def run_bureau_experiment(
     model = fit_lightgbm(experiment, fit_rows, stop_rows)
     result = lightgbm_result(experiment, model, valid_rows)
     x_valid, y_valid = features_and_target(valid_rows)
-    result["gini_minus_lightgbm"] = float(result["valid"]["gini"] - gini(y_valid, reference_valid_pd))
+    result["gini_minus_lightgbm"] = float(
+        result["valid"]["gini"] - gini(y_valid, reference_valid_pd)
+    )
     result["bureau"] = {
         "sql": str(sql_path.relative_to(PROJECT_ROOT).as_posix()),
         "fit": bureau_coverage(rows, roles.ids("fit")),
@@ -630,26 +614,8 @@ def run_bureau_experiment(
     return result
 
 
-def _print_bureau(entry: Mapping[str, Any]) -> None:
-    m = entry["valid"]
-    print(
-        f"lightgbm_with_bureau valid: Gini {m['gini']:.4f}, KS {m['ks']:.4f}, PR-AUC {m['pr_auc']:.4f}, "
-        f"Brier {m['brier']:.5f}; {entry['n_features']} features, best iteration {entry['best_iteration']}"
-    )
-    print(
-        f"  bureau coverage: fit {entry['bureau']['fit']['share_with_bureau']:.1%}, "
-        f"valid {entry['bureau']['valid']['share_with_bureau']:.1%}"
-    )
-    print("  paired bootstrap vs lightgbm (a - b, 95% CI, share a - b > 0):")
-    for metric, c in entry["paired_bootstrap_vs_lightgbm"]["metrics"].items():
-        print(
-            f"    {metric:<7} {c['difference']:+.4f} [{c['ci_low']:+.4f}, {c['ci_high']:+.4f}]  "
-            f"{c['share_a_greater']:.3f}"
-        )
-
-
 def bureau_main(paths: DataPaths) -> None:
-    """Run only the Stage 3 experiment, against the saved D-14 model (D-16)."""
+    """Run only the bureau experiment (D-19), against the saved D-14 model (D-16)."""
     from credit_risk.explain import check_reported_model  # explain imports train
 
     application = ParquetStore(paths.processed_dir).load(APPLICATION_TRAIN)
@@ -664,19 +630,127 @@ def bureau_main(paths: DataPaths) -> None:
     if entry is not None:
         update_metrics_json(METRICS_PATH, {LIGHTGBM_WITH_BUREAU.name: entry})
         _print_bureau(entry)
-        print(f"metrics -> {METRICS_PATH.relative_to(PROJECT_ROOT)} ['{LIGHTGBM_WITH_BUREAU.name}']")
+        print(
+            f"metrics -> {METRICS_PATH.relative_to(PROJECT_ROOT)} ['{LIGHTGBM_WITH_BUREAU.name}']"
+        )
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """Fit the Stage 1-3 models, write their validation metrics and the figures, save the D-14
-    model; print aggregates only. ``--bureau-only``: just the Stage 3 experiment."""
+def calibrated_name(method: CalibrationMethod) -> str:
+    """The metrics.json name of the D-14 model calibrated with ``method``."""
+    return f"{LIGHTGBM.name}_{method}"
+
+
+def fit_logregs(train_rows: pd.DataFrame) -> dict[str, Pipeline]:
+    """Every logistic regression experiment, fitted on the whole train part."""
+    return {exp.name: fit_logreg(exp, train_rows) for exp in EXPERIMENTS}
+
+
+def fit_lightgbms(fit_rows: pd.DataFrame, stop_rows: pd.DataFrame) -> dict[str, Pipeline]:
+    """Every LightGBM experiment, fitted on the fit role and stopped early on its own role."""
+    return {exp.name: fit_lightgbm(exp, fit_rows, stop_rows) for exp in LIGHTGBM_EXPERIMENTS}
+
+
+def fit_calibrators(
+    model: Pipeline, calibration_rows: pd.DataFrame
+) -> dict[str, CalibratedClassifierCV]:
+    """A calibrator of ``model`` per method, fitted on the calibration role (D-15 check)."""
+    return {
+        calibrated_name(method): fit_calibrator(model, method, calibration_rows)
+        for method in CALIBRATION_METHODS
+    }
+
+
+def validation_results(
+    logreg: Mapping[str, Pipeline],
+    lightgbm: Mapping[str, Pipeline],
+    calibrated: Mapping[str, CalibratedClassifierCV],
+    calibration_rows: pd.DataFrame,
+    valid_rows: pd.DataFrame,
+) -> dict[str, dict[str, Any]]:
+    """The metrics.json entry of every fitted model, with the Gini deltas, in report order."""
+    results = with_gini_deltas(
+        {
+            **{exp.name: logreg_result(exp, logreg[exp.name], valid_rows) for exp in EXPERIMENTS},
+            **{
+                exp.name: lightgbm_result(exp, lightgbm[exp.name], valid_rows)
+                for exp in LIGHTGBM_EXPERIMENTS
+            },
+            **{
+                calibrated_name(method): calibration_result(
+                    method, calibrated[calibrated_name(method)], calibration_rows, valid_rows
+                )
+                for method in CALIBRATION_METHODS
+            },
+        }
+    )
+    results[LIGHTGBM_NO_RATIOS.name]["gini_minus_lightgbm"] = gini_delta(
+        results, LIGHTGBM_NO_RATIOS.name, LIGHTGBM.name
+    )
+    return results
+
+
+def write_validation_metrics(
+    roles: TrainRoles,
+    train_rows: pd.DataFrame,
+    results: Mapping[str, Mapping[str, Any]],
+    comparisons: Mapping[str, Any],
+    bureau_entry: Mapping[str, Any] | None,
+) -> Path:
+    """Write the train roles, every model's entry, the comparisons and the bureau experiment
+    (when it ran) to metrics.json."""
+    return update_metrics_json(
+        METRICS_PATH,
+        {
+            "train_roles": train_roles_entry(roles, train_rows),
+            **results,
+            "comparisons": comparisons,
+            **({LIGHTGBM_WITH_BUREAU.name: bureau_entry} if bureau_entry is not None else {}),
+        },
+    )
+
+
+def save_d14_model(model: Pipeline, result: Mapping[str, Any]) -> Path:
+    """Save the D-14 model and its card to models/ (D-16); return the pickle path."""
+    return ModelStore(MODELS_DIR).save(LIGHTGBM.name, model, lightgbm_card(LIGHTGBM, model, result))
+
+
+def write_validation_figures(
+    y_valid: npt.ArrayLike, valid_pd: Mapping[str, npt.ArrayLike]
+) -> tuple[Path, ...]:
+    """Reliability and KS plots of the baseline and LightGBM, and the D-15 calibration plot."""
+    compared = {name: valid_pd[name] for name in (BASELINE.name, LIGHTGBM.name)}
+    return (
+        plot_reliability_curves(
+            y_valid, compared, FIGURES_DIR / "calibration.png", title="Reliability on valid"
+        ),
+        plot_ks_panels(y_valid, compared, FIGURES_DIR / "ks.png"),
+        plot_reliability_curves(
+            y_valid,
+            {
+                "lightgbm, uncalibrated": valid_pd[LIGHTGBM.name],
+                "lightgbm + sigmoid": valid_pd[calibrated_name("sigmoid")],
+                "lightgbm + isotonic": valid_pd[calibrated_name("isotonic")],
+            },
+            FIGURES_DIR / "calibration_lightgbm.png",
+            title="LightGBM calibration on valid",
+        ),
+    )
+
+
+def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m credit_risk.train")
     parser.add_argument(
         "--bureau-only",
         action="store_true",
         help="run only lightgbm_with_bureau against the saved D-14 model",
     )
-    args = parser.parse_args(argv)
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Fit every model on train, write the validation metrics and figures, save the D-14 model;
+    print aggregates only. ``--bureau-only``: just the bureau experiment."""
+    args = parse_args(argv)
     paths = DataPaths.default()
     if args.bureau_only:
         bureau_main(paths)
@@ -687,77 +761,42 @@ def main(argv: Sequence[str] | None = None) -> None:
     roles = split_train_roles(train_rows)
     fit_rows, stop_rows, cal_rows = (select_rows(train_rows, roles.ids(role)) for role in ROLES)
 
-    logreg = {exp.name: fit_logreg(exp, train_rows) for exp in EXPERIMENTS}
-    lightgbm = {exp.name: fit_lightgbm(exp, fit_rows, stop_rows) for exp in LIGHTGBM_EXPERIMENTS}
-    calibrated = {
-        f"{LIGHTGBM.name}_{method}": fit_calibrator(lightgbm[LIGHTGBM.name], method, cal_rows)
-        for method in CALIBRATION_METHODS
-    }
-    results = with_gini_deltas(
-        {
-            **{exp.name: logreg_result(exp, logreg[exp.name], valid_rows) for exp in EXPERIMENTS},
-            **{
-                exp.name: lightgbm_result(exp, lightgbm[exp.name], valid_rows)
-                for exp in LIGHTGBM_EXPERIMENTS
-            },
-            **{
-                f"{LIGHTGBM.name}_{method}": calibration_result(
-                    method, calibrated[f"{LIGHTGBM.name}_{method}"], cal_rows, valid_rows
-                )
-                for method in CALIBRATION_METHODS
-            },
-        }
-    )
-    results[LIGHTGBM_NO_RATIOS.name]["gini_minus_lightgbm"] = gini_delta(
-        results, LIGHTGBM_NO_RATIOS.name, LIGHTGBM.name
-    )
+    logreg = fit_logregs(train_rows)
+    lightgbm = fit_lightgbms(fit_rows, stop_rows)
+    calibrated = fit_calibrators(lightgbm[LIGHTGBM.name], cal_rows)
+    results = validation_results(logreg, lightgbm, calibrated, cal_rows, valid_rows)
 
     x_valid, y_valid = features_and_target(valid_rows)
     models: dict[str, Classifier] = {BASELINE.name: logreg[BASELINE.name], **lightgbm, **calibrated}
     valid_pd = {name: predict_pd(model, x_valid) for name, model in models.items()}
     comparisons = comparisons_entry(y_valid, valid_pd)
     bureau_entry = run_bureau_experiment(paths, application, split, roles, valid_pd[LIGHTGBM.name])
-    update_metrics_json(
-        METRICS_PATH,
-        {
-            "train_roles": train_roles_entry(roles, train_rows),
-            **results,
-            "comparisons": comparisons,
-            **({LIGHTGBM_WITH_BUREAU.name: bureau_entry} if bureau_entry is not None else {}),
-        },
-    )
-    saved_model = ModelStore(MODELS_DIR).save(
-        LIGHTGBM.name,
-        lightgbm[LIGHTGBM.name],
-        lightgbm_card(LIGHTGBM, lightgbm[LIGHTGBM.name], results[LIGHTGBM.name]),
-    )
-    figures = (
-        plot_reliability_curves(
-            y_valid,
-            {name: valid_pd[name] for name in (BASELINE.name, LIGHTGBM.name)},
-            FIGURES_DIR / "calibration.png",
-            title="Reliability on valid",
-        ),
-        plot_ks_panels(
-            y_valid,
-            {name: valid_pd[name] for name in (BASELINE.name, LIGHTGBM.name)},
-            FIGURES_DIR / "ks.png",
-        ),
-        plot_reliability_curves(
-            y_valid,
-            {
-                "lightgbm, uncalibrated": valid_pd[LIGHTGBM.name],
-                "lightgbm + sigmoid": valid_pd["lightgbm_sigmoid"],
-                "lightgbm + isotonic": valid_pd["lightgbm_isotonic"],
-            },
-            FIGURES_DIR / "calibration_lightgbm.png",
-            title="LightGBM calibration on valid",
-        ),
-    )
+    write_validation_metrics(roles, train_rows, results, comparisons, bureau_entry)
+    saved_model = save_d14_model(lightgbm[LIGHTGBM.name], results[LIGHTGBM.name])
+    figures = write_validation_figures(y_valid, valid_pd)
     _print_report(roles, train_rows, results, comparisons, figures)
     if bureau_entry is not None:
         _print_bureau(bureau_entry)
     print(f"model   -> {saved_model.relative_to(PROJECT_ROOT)} (D-14, D-16)")
+
+
+def _print_bureau(entry: Mapping[str, Any]) -> None:
+    m = entry["valid"]
+    print(
+        f"lightgbm_with_bureau valid: Gini {m['gini']:.4f}, KS {m['ks']:.4f}, "
+        f"PR-AUC {m['pr_auc']:.4f}, Brier {m['brier']:.5f}; {entry['n_features']} features, "
+        f"best iteration {entry['best_iteration']}"
+    )
+    print(
+        f"  bureau coverage: fit {entry['bureau']['fit']['share_with_bureau']:.1%}, "
+        f"valid {entry['bureau']['valid']['share_with_bureau']:.1%}"
+    )
+    print("  paired bootstrap vs lightgbm (a - b, 95% CI, share a - b > 0):")
+    for metric, c in entry["paired_bootstrap_vs_lightgbm"]["metrics"].items():
+        print(
+            f"    {metric:<7} {c['difference']:+.4f} [{c['ci_low']:+.4f}, {c['ci_high']:+.4f}]  "
+            f"{c['share_a_greater']:.3f}"
+        )
 
 
 def _print_report(
@@ -769,7 +808,10 @@ def _print_report(
 ) -> None:
     for role, counts in role_summary(roles, train_rows).items():
         print(f"{role:>15}: {counts['n_rows']:>7,} rows, {counts['n_defaults']:>6,} defaults")
-    print(f"{'valid':<19} {'AUC':>6} {'Gini':>6} {'KS':>6} {'PR-AUC':>6} {'Brier':>6} {'mean PD':>7} {'obs':>6}")
+    print(
+        f"{'valid':<19} {'AUC':>6} {'Gini':>6} {'KS':>6} {'PR-AUC':>6} {'Brier':>6} "
+        f"{'mean PD':>7} {'obs':>6}"
+    )
     for name, result in results.items():
         m = result["valid"]
         print(

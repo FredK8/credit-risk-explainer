@@ -35,7 +35,7 @@ def defaults_in(frame: pd.DataFrame, ids: tuple[int, ...]) -> int:
 
 
 class TestMakeSplit:
-    def test_parts_have_the_d05_sizes_and_default_counts(self) -> None:
+    def test_parts_have_the_d05_sizes(self) -> None:
         # 1000 applicants with 100 defaults: 70/15/15 gives 700/150/150 rows, 70/15/15 defaults.
         frame = toy_frame()
         split = make_split(frame)
@@ -84,7 +84,7 @@ class TestDataSplit:
         with pytest.raises(FrozenInstanceError):
             split.train = (9,)  # type: ignore[misc]
 
-    def test_stores_sorted_tuples_whatever_it_is_given(self) -> None:
+    def test_stores_sorted_tuples(self) -> None:
         split = DataSplit(train=[3, 1], valid=np.array([2]), test=(4,))  # type: ignore[arg-type]
         assert split.train == (1, 3)
         assert all(isinstance(split.ids(part), tuple) for part in PARTS)
@@ -117,11 +117,11 @@ class TestSelectRowsAndSummary:
         rows = select_rows(self.FRAME, (9, 2))
         assert rows["SK_ID_CURR"].tolist() == [2, 9]  # the frame's order
 
-    def test_select_rows_raises_when_an_id_is_missing(self) -> None:
+    def test_select_rows_raises_on_a_missing_id(self) -> None:
         with pytest.raises(ValueError, match="does not belong to this frame"):
             select_rows(self.FRAME, (2, 99))
 
-    def test_part_summary_on_the_hand_computed_example(self) -> None:
+    def test_part_summary_known_answer(self) -> None:
         summary = part_summary(self.SPLIT, self.FRAME)
         assert summary["train"] == {
             "n_rows": 6,
@@ -146,7 +146,7 @@ class TestSplitStore:
         assert path == store.path and path.name == "split_ids.parquet"
         assert store.load() == split
 
-    def test_file_has_one_row_per_applicant_with_int32_ids(self, tmp_path: Path) -> None:
+    def test_file_has_one_int32_row_per_id(self, tmp_path: Path) -> None:
         store = SplitStore(tmp_path)
         store.save(DataSplit(train=(1, 2), valid=(3,), test=(4,)))
         saved = pd.read_parquet(store.path)
@@ -175,8 +175,8 @@ class TestTrainRoles:
         spec = TRAIN_ROLES_SPEC
         assert (spec.valid_share, spec.test_share, spec.seed) == (0.10, 0.10, 42)
 
-    def test_roles_have_the_d11_sizes_and_default_counts(self) -> None:
-        # 1000 train applicants with 100 defaults: 80/10/10 gives 800/100/100 rows, 80/10/10 defaults.
+    def test_roles_have_the_d11_sizes(self) -> None:
+        # 1000 applicants, 100 defaults: 80/10/10 gives 800/100/100 rows and 80/10/10 defaults.
         frame = toy_frame()
         roles = split_train_roles(frame)
         assert [len(getattr(roles, role)) for role in ROLES] == [800, 100, 100]
@@ -195,7 +195,7 @@ class TestTrainRoles:
         frame = toy_frame()
         assert split_train_roles(frame) == split_train_roles(frame.copy())
 
-    def test_role_summary_on_the_hand_computed_example(self) -> None:
+    def test_role_summary_known_answer(self) -> None:
         frame = pd.DataFrame({"SK_ID_CURR": range(1, 11), "TARGET": [1, 1, 0, 0, 0, 0, 0, 0, 0, 0]})
         roles = TrainRoles(fit=(1, 3, 4, 5, 6, 7, 8, 9), early_stopping=(2,), calibration=(10,))
         summary = role_summary(roles, frame)

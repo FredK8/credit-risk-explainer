@@ -1,8 +1,7 @@
-"""Shared test fixtures: synthetic applicants and a small LightGBM fitted on them.
+"""Shared fixtures: synthetic applicants and a small LightGBM fitted on them (no Kaggle data).
 
-No Kaggle data is needed. The model is fitted through the real ``train.fit_lightgbm`` (native
-categories, native NaN, early stopping), so tests of explain, tools, llm and mcp_server run on
-the same code path as the D-14 model. Session scope: it is fitted once per test run.
+The model goes through the real ``train.fit_lightgbm``, so explain, tools, llm and mcp_server
+are tested on the same code path as the D-14 model. It is fitted once per test run.
 """
 
 import numpy as np
@@ -10,7 +9,8 @@ import pandas as pd
 import pytest
 from sklearn.pipeline import Pipeline
 
-from credit_risk.train import LIGHTGBM, fit_lightgbm
+from credit_risk.explain import FeatureNames, ShapExplainer
+from credit_risk.train import LIGHTGBM, features_and_target, fit_lightgbm
 
 
 def synthetic_applications(n_rows: int, seed: int, first_id: int) -> pd.DataFrame:
@@ -22,7 +22,9 @@ def synthetic_applications(n_rows: int, seed: int, first_id: int) -> pd.DataFram
     credit = rng.uniform(2e5, 9e5, n_rows)
     annuity = credit / rng.uniform(10, 30, n_rows)
     placeholder = rng.uniform(size=n_rows) < 0.2
-    occupation = rng.choice(np.array(["Laborers", "Drivers", "Managers", None], dtype=object), n_rows)
+    occupation = rng.choice(
+        np.array(["Laborers", "Drivers", "Managers", None], dtype=object), n_rows
+    )
     log_odds = (
         -2.0
         - 3.0 * (ext - 0.5)
@@ -63,3 +65,15 @@ def toy_parts() -> dict[str, pd.DataFrame]:
 @pytest.fixture(scope="session")
 def toy_model(toy_parts: dict[str, pd.DataFrame]) -> Pipeline:
     return fit_lightgbm(LIGHTGBM, toy_parts["fit"], toy_parts["early_stopping"])
+
+
+@pytest.fixture(scope="session")
+def toy_applicants(toy_parts: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    features, _ = features_and_target(toy_parts["valid"])
+    return features
+
+
+@pytest.fixture(scope="session")
+def toy_explainer(toy_model: Pipeline) -> ShapExplainer:
+    names = FeatureNames({"EXT_SOURCE_3": "Normalized score from external data source"})
+    return ShapExplainer(toy_model, names)

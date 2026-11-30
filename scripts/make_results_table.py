@@ -1,9 +1,6 @@
-"""Print the README's result tables from reports/metrics.json (and reports/eval.md if present).
+"""Print the README's generated blocks from reports/metrics.json (and reports/eval.md if present).
 
-``--readme README.md`` also rewrites the block between the results markers in that file; the
-rest of the README is left as it is. The tables are built by credit_risk.results_table.
-
-Usage: ``uv run python scripts/make_results_table.py [--readme README.md]``
+``--readme README.md`` rewrites only the marked blocks of that file (credit_risk.results_table).
 """
 
 from __future__ import annotations
@@ -16,22 +13,32 @@ from pathlib import Path
 from credit_risk.data import PROJECT_ROOT
 from credit_risk.evaluate import METRICS_PATH
 from credit_risk.faithfulness import EVAL_REPORT_PATH
-from credit_risk.results_table import replace_block, results_markdown
+from credit_risk.results_table import (
+    GLANCE_END_MARKER,
+    GLANCE_START_MARKER,
+    at_a_glance,
+    replace_block,
+    results_markdown,
+)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python scripts/make_results_table.py")
-    parser.add_argument("--readme", type=Path, help="rewrite the results block of this file")
+    parser.add_argument("--readme", type=Path, help="rewrite the generated blocks of this file")
     args = parser.parse_args(argv)
     metrics = json.loads(METRICS_PATH.read_text(encoding="utf-8"))
     eval_md = EVAL_REPORT_PATH.read_text(encoding="utf-8") if EVAL_REPORT_PATH.is_file() else None
-    block = results_markdown(metrics, eval_md)
+    glance = at_a_glance(metrics)
+    results = results_markdown(metrics, eval_md)
     if args.readme is None:
-        print(block)
+        print(glance)
+        print(results)
         return
     readme = args.readme if args.readme.is_absolute() else PROJECT_ROOT / args.readme
-    readme.write_text(replace_block(readme.read_text(encoding="utf-8"), block), encoding="utf-8")
-    print(f"results block -> {readme.relative_to(PROJECT_ROOT)}")
+    text = readme.read_text(encoding="utf-8")
+    text = replace_block(text, glance, GLANCE_START_MARKER, GLANCE_END_MARKER)
+    readme.write_text(replace_block(text, results), encoding="utf-8")
+    print(f"at-a-glance and results blocks -> {readme.relative_to(PROJECT_ROOT)}")
 
 
 if __name__ == "__main__":

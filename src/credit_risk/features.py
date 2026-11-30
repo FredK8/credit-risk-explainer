@@ -1,29 +1,7 @@
-"""Preprocessing for the PD models: custom feature steps and the encoders, as one Pipeline each.
+"""Preprocessing for the PD models: custom feature steps and encoders, one Pipeline each.
 
-Two preprocessors share the same feature steps (drop, D-02 placeholder, D-04 ratios):
-
-- ``build_preprocessor`` for logistic regression: impute, scale and one-hot encode (D-07).
-- ``build_tree_preprocessor`` for LightGBM: no imputation, no scaling; numeric NaN stays NaN
-  and every non-numeric column becomes a pandas category (D-12, D-13).
-
-Decisions applied (DECISIONS.md):
-
-- D-02: DAYS_EMPLOYED = 365243 is a code for "not working": it becomes NaN plus a 0/1 flag.
-- D-03, D-08: CODE_GENDER, NAME_FAMILY_STATUS and CNT_FAM_MEMBERS never reach the model.
-- D-04: two affordability ratios, credit/income and annuity/income.
-- D-07 (logistic regression): categoricals get their own "MISSING" category; numerics get the
-  median plus a missing indicator, except DAYS_EMPLOYED, whose only missingness is the
-  placeholder, already flagged.
-- D-10: features come from application_train only.
-- D-12, D-13 (LightGBM): native categories with "MISSING" for NaN; native NaN for numerics.
-
-``ENGINEERED_DESCRIPTIONS`` and ``DESCRIPTION_NOTES`` give the explanations (explain.py) a
-description for every column created or changed here; ``DESCRIPTION_OVERRIDES`` replaces
-Kaggle descriptions that would mislead an analyst.
-
-Everything that learns from data (medians, means and scales, categories) sits inside the
-Pipeline, so it is fitted on whatever the Pipeline is fitted on, never on valid or test.
-The custom steps are sklearn transformers: DataFrame in, DataFrame out.
+Drop protected attributes (D-03, D-08), DAYS_EMPLOYED placeholder -> NaN + flag (D-02), two
+ratios (D-04); then impute/scale/one-hot for logistic regression (D-07), native for LightGBM.
 """
 
 from __future__ import annotations
@@ -46,11 +24,9 @@ from sklearn.utils.validation import check_is_fitted
 from credit_risk.bureau import BUREAU_FEATURES, HAS_BUREAU, TOTAL_DEBT
 from credit_risk.data import ID_COLUMN, TARGET_COLUMN
 
-# Not features: the applicant id and the label. Dropped defensively, so that neither can leak
-# into the model even if a caller forgets to remove them.
+# The id and the label, dropped defensively so neither can leak into the model.
 NON_FEATURE_COLUMNS: tuple[str, ...] = (ID_COLUMN, TARGET_COLUMN)
-# Protected attributes (D-03, D-08). CNT_FAM_MEMBERS is here because CNT_FAM_MEMBERS minus
-# CNT_CHILDREN rebuilds marital status exactly.
+# D-03, D-08; CNT_FAM_MEMBERS minus CNT_CHILDREN would rebuild marital status exactly.
 PROTECTED_COLUMNS: tuple[str, ...] = ("CODE_GENDER", "NAME_FAMILY_STATUS", "CNT_FAM_MEMBERS")
 
 DAYS_EMPLOYED = "DAYS_EMPLOYED"
@@ -74,9 +50,7 @@ AFFORDABILITY_RATIOS: tuple[Ratio, ...] = (
     Ratio("ANNUITY_TO_INCOME", "AMT_ANNUITY", "AMT_INCOME_TOTAL"),
 )
 
-# Descriptions of the columns this module creates, for the explanations (the Kaggle file
-# HomeCredit_columns_description.csv describes only the raw columns). Texts by Andrew. Kept
-# next to the feature definitions, so a later stage adds its features' descriptions here too.
+# Descriptions of the columns created here; the Kaggle file describes only the raw columns.
 ENGINEERED_DESCRIPTIONS: Mapping[str, str] = MappingProxyType(
     {
         "CREDIT_TO_INCOME": "Loan amount divided by the client's income (loan-to-income, D-04)",
@@ -93,9 +67,7 @@ ENGINEERED_DESCRIPTIONS: Mapping[str, str] = MappingProxyType(
 DESCRIPTION_NOTES: Mapping[str, str] = MappingProxyType(
     {DAYS_EMPLOYED: "missing for pensioners and unemployed (D-02)"}
 )
-# Texts that replace the Kaggle description of a raw column (texts by Andrew). Kaggle calls all
-# three external scores "Normalized score from external data source", which hides that they are
-# different scores and that Home Credit does not say who computes them.
+# Kaggle's one text for all three scores hides that they differ and that their source is unknown.
 DESCRIPTION_OVERRIDES: Mapping[str, str] = MappingProxyType(
     {
         f"EXT_SOURCE_{n}": f"External score {n} (normalized; source not disclosed by Home Credit)"
@@ -111,8 +83,8 @@ MissingDebt = Literal["nan", "zero"]
 
 @dataclass(frozen=True)
 class BureauOptions:
-    """How the bureau features are treated before LightGBM (Stage 3; the experiment uses the
-    values as the SQL returns them, D-19).
+    """How the bureau features are treated before LightGBM (D-19 uses the values as the SQL
+    returns them).
 
     - ``no_history``: the four features of applicants without bureau records (has_bureau = 0):
       "nan" leaves them missing, "zero" sets them to 0 (no credits, no overdue, no debt).
@@ -133,8 +105,9 @@ class BureauOptions:
             ("negative_debt", NegativeDebt),
             ("missing_debt", MissingDebt),
         ):
-            if getattr(self, name) not in get_args(kind):
-                raise ValueError(f"{name} must be one of {get_args(kind)}, got {getattr(self, name)!r}")
+            value = getattr(self, name)
+            if value not in get_args(kind):
+                raise ValueError(f"{name} must be one of {get_args(kind)}, got {value!r}")
 
 
 class DropColumns(TransformerMixin, BaseEstimator):
@@ -239,7 +212,10 @@ class CleanBureau(TransformerMixin, BaseEstimator):
         cleaned = X.assign(**{TOTAL_DEBT: debt})
         if self.no_history == "zero":
             cleaned = cleaned.assign(
-                **{column: cleaned[column].astype(float).mask(no_history, 0.0) for column in BUREAU_FEATURES}
+                **{
+                    column: cleaned[column].astype(float).mask(no_history, 0.0)
+                    for column in BUREAU_FEATURES
+                }
             )
         return cleaned
 
@@ -280,8 +256,7 @@ class AsCategory(TransformerMixin, BaseEstimator):
     def _encode(self, values: pd.Series, categories: tuple[str, ...]) -> pd.Series:
         # The NaN mask comes from the input, so NaN is found whatever astype(str) does with it.
         text = values.astype(str).where(values.notna(), self.missing)
-        # Unseen values are set to NaN before the cast: pandas deprecates casting values that
-        # are not among the categories (Pandas4Warning), and will raise on it.
+        # Unseen values become NaN before the cast: pandas deprecates casting them (Pandas4Warning).
         known = text.where(text.isin(categories))
         return known.astype(pd.CategoricalDtype(categories=list(categories)))
 
@@ -300,7 +275,9 @@ def build_column_transformer() -> ColumnTransformer:
         [
             (
                 "days_employed",
-                Pipeline([("impute", SimpleImputer(strategy="median")), ("scale", StandardScaler())]),
+                Pipeline(
+                    [("impute", SimpleImputer(strategy="median")), ("scale", StandardScaler())]
+                ),
                 [DAYS_EMPLOYED],
             ),
             (
@@ -318,8 +295,7 @@ def build_column_transformer() -> ColumnTransformer:
                 Pipeline(
                     [
                         ("impute", SimpleImputer(strategy="constant", fill_value=MISSING_CATEGORY)),
-                        # Dense output: the numeric block is dense anyway, and a fixed output
-                        # type keeps later steps (explanations) simple.
+                        # Dense: the numeric block is dense anyway, and one output type is simpler.
                         ("one_hot", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
                     ]
                 ),
@@ -332,7 +308,8 @@ def build_column_transformer() -> ColumnTransformer:
 def build_preprocessor(*, with_ratios: bool = True) -> Pipeline:
     """Preprocessing for logistic regression. ``with_ratios=False`` leaves out the D-04 ratios.
 
-    Columns are dropped first, so no later step can read a protected attribute.
+    Columns are dropped first, so no later step can read a protected attribute. Everything that
+    learns from data sits in the Pipeline, so it is fitted only on the rows the Pipeline is.
     """
     return Pipeline([*_feature_steps(with_ratios), ("encode", build_column_transformer())])
 
@@ -344,7 +321,7 @@ def build_tree_preprocessor(
 
     No imputation, no indicators and no scaling: trees split on NaN directly and do not care
     about scale. Column names stay the raw names, so they are valid LightGBM feature names.
-    With ``bureau``, the joined bureau columns are cleaned by CleanBureau first (Stage 3).
+    With ``bureau``, the joined bureau columns are cleaned by CleanBureau first (D-19).
     """
     steps = _feature_steps(with_ratios)
     if bureau is not None:
@@ -373,7 +350,7 @@ def _feature_steps(with_ratios: bool) -> list[tuple[str, BaseEstimator]]:
 
 
 def model_feature_names(preprocessor: Pipeline) -> list[str]:
-    """Names of the columns the model sees, from a fitted preprocessor (e.g. numeric__AMT_CREDIT)."""
+    """Names of the model's columns from a fitted preprocessor (e.g. numeric__AMT_CREDIT)."""
     return [str(name) for name in preprocessor.named_steps["encode"].get_feature_names_out()]
 
 

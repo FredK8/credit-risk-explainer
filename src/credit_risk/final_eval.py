@@ -1,27 +1,7 @@
-"""Stage 8: the final evaluation on the test part, run once (D-22).
+"""Final evaluation on the test part, run once (D-22): ``uv run python -m credit_risk.final_eval``.
 
-Nothing here changes the model, the features or the cutoff. Before the test part is read, two
-checks on valid must pass:
-
-- the saved D-14 model (models/lightgbm.joblib, D-16; uncalibrated, D-15) reproduces
-  metrics.json["lightgbm"]["valid"];
-- the logistic-regression baseline, refitted on the D-05 train part exactly as in Stage 1,
-  reproduces the whole metrics.json["logreg_baseline"] entry.
-
-If either check fails the run stops with the differing fields and the test part stays unread.
-Then both models score the test part once:
-
-- ``metric_summary`` with a 95% bootstrap interval for ROC-AUC, Gini, KS, PR-AUC and Brier
-  (``evaluate.bootstrap_interval``: 2,000 stratified resamples, seed 42);
-- the row of ``cutoff_table`` at the D-20 cutoff (0.10) for the D-14 model, with the same
-  row on valid for comparison;
-- ``paired_bootstrap`` of lightgbm vs logreg_baseline (Gini, KS, PR-AUC, Brier, the same
-  settings as the Stage 2 comparison on valid).
-
-The result goes to metrics.json["test_final"]. The run refuses to start when that section
-already exists, so the test part is evaluated once.
-
-Usage: ``uv run python -m credit_risk.final_eval``.
+Both models must first reproduce their metrics.json entries on valid; then each is scored once
+on test into metrics.json["test_final"]. A second run is refused.
 """
 
 from __future__ import annotations
@@ -82,7 +62,9 @@ def check_not_evaluated(metrics: Mapping[str, Any]) -> None:
         )
 
 
-def mismatches(computed: Any, reported: Any, *, tol: float = REPRODUCE_TOLERANCE, path: str = "") -> list[str]:
+def mismatches(
+    computed: Any, reported: Any, *, tol: float = REPRODUCE_TOLERANCE, path: str = ""
+) -> list[str]:
     """Paths (``a.b.c``) where two JSON-like values differ.
 
     Numbers differ when they are more than ``tol`` apart; everything else is compared with
@@ -176,15 +158,20 @@ def final_entry(
             "covers": "sampling of the test rows only, not the randomness of training",
         },
         "checks": {
-            LIGHTGBM.name: "saved D-14 model (D-16): valid metrics equal metrics.json before test was read",
-            BASELINE.name: "refitted on split.train as in Stage 1: entry equals metrics.json before test was read",
+            LIGHTGBM.name: (
+                "saved D-14 model (D-16): valid metrics equal metrics.json before test was read"
+            ),
+            BASELINE.name: (
+                "refitted on split.train as in Stage 1: entry equals metrics.json before test "
+                "was read"
+            ),
         },
     }
 
 
 def main() -> None:
-    """Check both models on valid, then score the test part once and write metrics.json["test_final"].
-    Prints aggregates only."""
+    """Check both models on valid, then score the test part once and write
+    metrics.json["test_final"]. Prints aggregates only."""
     metrics = json.loads(METRICS_PATH.read_text(encoding="utf-8"))
     check_not_evaluated(metrics)
     paths = DataPaths.default()
@@ -199,12 +186,17 @@ def main() -> None:
         LIGHTGBM.name, metric_summary(y_valid, lightgbm_valid_pd), metrics[LIGHTGBM.name]["valid"]
     )
     logreg = fit_logreg(BASELINE, train_rows)
-    check_reproduced(BASELINE.name, logreg_result(BASELINE, logreg, valid_rows), metrics[BASELINE.name])
+    check_reproduced(
+        BASELINE.name, logreg_result(BASELINE, logreg, valid_rows), metrics[BASELINE.name]
+    )
     print(f"checks passed on valid: {LIGHTGBM.name} (saved model) and {BASELINE.name} (refit)")
 
     # Only now is the test part read.
     x_test, y_test = features_and_target(select_rows(application, split.test))
-    test_pd = {LIGHTGBM.name: predict_pd(lightgbm, x_test), BASELINE.name: predict_pd(logreg, x_test)}
+    test_pd = {
+        LIGHTGBM.name: predict_pd(lightgbm, x_test),
+        BASELINE.name: predict_pd(logreg, x_test),
+    }
     entry = final_entry(
         y_test,
         test_pd,
@@ -237,7 +229,8 @@ def _print_report(entry: Mapping[str, Any], metrics: Mapping[str, Any]) -> None:
     for part in ("valid", "test"):
         row = entry["cutoff"][part]
         print(
-            f"cutoff {entry['cutoff']['value']:.2f} on {part}: approval {row['approval_rate']:.1%}, "
+            f"cutoff {entry['cutoff']['value']:.2f} on {part}: "
+            f"approval {row['approval_rate']:.1%}, "
             f"bad rate among approved {row['bad_rate_among_approved']:.1%}, "
             f"defaulters caught {row['share_of_defaulters_caught']:.1%}"
         )

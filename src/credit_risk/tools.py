@@ -1,22 +1,7 @@
-"""The two tools of the LLM layer: score_applicant and explain_decision (Stage 5).
+"""The two LLM tools, score_applicant and explain_decision, over the valid applicants (D-21).
 
-The LLM may cite only the factors that ``explain_decision`` returns (CLAUDE.md). Both tools
-look applicants up by SK_ID_CURR in a fixed pool of labelled rows and use the saved D-14 model
-(D-16), so the PD and the factors are exactly those of the model whose metrics are reported.
-
-- ``score_applicant(sk_id)`` -> ``{pd, decision, cutoff}``: approve when PD < cutoff, the
-  convention of ``evaluate.cutoff_table``. ``DECISION_CUTOFF`` = 0.10 (D-20), chosen from
-  ``reports/cutoff_table.md`` (written by this module's ``main``). A CreditTools built with
-  ``cutoff=None`` still explains, but score_applicant raises CutoffNotSetError.
-- ``explain_decision(sk_id)`` -> the PD and the top-5 factors by |SHAP| (explain.py), with the
-  AFFORDABILITY group counted as one factor that carries its six members inside (D-18). It
-  does not need the cutoff.
-
-Pool: the D-05 valid part only (D-21), so a tool never explains an applicant the model was
-fitted on, and the test part is never loaded. The label TARGET is dropped on loading, so no tool can
-return it.
-
-Usage: ``uv run python -m credit_risk.tools`` writes ``reports/cutoff_table.md`` (valid rows).
+Saved D-14 model (D-16); approve when PD < 0.10 (D-20); top 5 factors by |SHAP| with
+AFFORDABILITY as one (D-18). ``python -m credit_risk.tools`` writes reports/cutoff_table.md.
 """
 
 from __future__ import annotations
@@ -49,11 +34,11 @@ from credit_risk.train import LIGHTGBM, MODELS_DIR, ModelStore, features_and_tar
 
 # The PD cutoff (D-20): approve when PD < 0.10, chosen on valid from reports/cutoff_table.md.
 DECISION_CUTOFF: float = 0.10
-# Applicants the tools can look up (D-21). Never "test" before Stage 8 (CLAUDE.md).
+# Applicants the tools can look up (D-21); the test part stays held out (D-05, D-22).
 TOOL_PARTS: tuple[Part, ...] = ("valid",)
 FACTOR_GROUPS: tuple[FeatureGroup, ...] = (AFFORDABILITY,)
 CUTOFF_TABLE_PATH = PROJECT_ROOT / "reports" / "cutoff_table.md"
-# PD cutoffs for the table: every percentage point from 2% to 30% (mean PD on valid is about 8%).
+# Every percentage point from 2% to 30% (the mean PD on valid is about 8%).
 CUTOFF_GRID: tuple[float, ...] = tuple(round(c / 100, 2) for c in range(2, 31))
 
 Decision = Literal["approve", "reject"]
@@ -169,7 +154,7 @@ class CreditTools:
         so the tools never explain a stale pickle.
         """
         if "test" in parts:
-            raise ValueError("the test part is not used before Stage 8")
+            raise ValueError("the test part stays held out (D-05, D-22)")
         paths = paths or DataPaths.default()
         model = ModelStore(models_dir).load(LIGHTGBM.name)
         application = ParquetStore(paths.processed_dir).load(APPLICATION_TRAIN)
@@ -259,8 +244,10 @@ def main() -> None:
     metrics = json.loads(METRICS_PATH.read_text(encoding="utf-8"))
     check_reported_model(model, x_valid, y_valid, metrics)
     path = write_cutoff_table(y_valid, predict_pd(model, x_valid), CUTOFF_TABLE_PATH)
-    print(f"cutoff table ({len(CUTOFF_GRID)} cutoffs, {len(y_valid):,} valid rows) -> "
-          f"{path.relative_to(PROJECT_ROOT)}")
+    print(
+        f"cutoff table ({len(CUTOFF_GRID)} cutoffs, {len(y_valid):,} valid rows) -> "
+        f"{path.relative_to(PROJECT_ROOT)}"
+    )
 
 
 if __name__ == "__main__":

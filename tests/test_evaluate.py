@@ -36,8 +36,7 @@ from credit_risk.evaluate import (
     update_metrics_json,
 )
 
-# Non-interactive backend for the whole module, so no window can open, also on a desktop.
-# The plot helpers never use pyplot; this guards against a future change that would.
+# Non-interactive backend: no window opens even if a plot helper ever used pyplot.
 matplotlib.use("Agg")
 
 Metric = Callable[[npt.ArrayLike, npt.ArrayLike], float]  # the metrics' own parameter types
@@ -47,10 +46,7 @@ PERFECT = [0.1, 0.2, 0.8, 0.9]  # every default scores above every non-default
 REVERSED = [0.9, 0.8, 0.2, 0.1]  # every default scores below every non-default
 CONSTANT = [0.5, 0.5, 0.5, 0.5]  # no ranking information at all
 
-# Mixed example, worked out by hand:
-# AUC: 3 of the 4 (default, non-default) pairs are ordered correctly -> 0.75, so Gini = 0.5.
-# KS: at threshold 0.9, TPR = 0.5 and FPR = 0, the largest gap -> 0.5.
-# AP: precision 1/1 at the first default and 2/3 at the second -> (1 + 2/3) / 2 = 5/6.
+# 3 of 4 pairs ordered: AUC 0.75, Gini 0.5; KS 0.5 at threshold 0.9; AP (1 + 2/3) / 2 = 5/6.
 MIXED_Y = [1, 0, 1, 0]
 MIXED_SCORES = [0.9, 0.8, 0.7, 0.1]
 
@@ -132,7 +128,7 @@ def test_invalid_inputs_raise(y_true: list[int], scores: list[float], message: s
         roc_auc(y_true, scores)
 
 
-def test_brier_rejects_probabilities_outside_0_1() -> None:
+def test_brier_rejects_bad_pd() -> None:
     with pytest.raises(ValueError, match=r"\[0, 1\]"):
         brier([0, 1], [0.2, 1.2])
 
@@ -142,21 +138,13 @@ def test_metrics_return_python_floats() -> None:
         assert type(metric(MIXED_Y, MIXED_SCORES)) is float
 
 
-# Cutoff table. Hand-computed example: 10 applicants, 4 of them defaulters (PD 0.07, 0.16,
-# 0.22 and 0.40). Approval needs PD < cutoff, so the applicant at exactly 0.10 is rejected at
-# the 0.10 cutoff.
+# 10 applicants, defaulters at PD 0.07, 0.16, 0.22, 0.40; PD 0.10 is rejected at cutoff 0.10.
 CUTOFF_Y = [0, 0, 1, 0, 0, 1, 0, 1, 0, 1]
 CUTOFF_PD = [0.02, 0.04, 0.07, 0.10, 0.12, 0.16, 0.18, 0.22, 0.27, 0.40]
 
 
-def test_cutoff_table_on_the_hand_computed_example() -> None:
-    # cutoff  approved PDs        approved  defaults among them  defaulters rejected
-    # 0.05    0.02 0.04           2 of 10   0 of 2               4 of 4
-    # 0.10    + 0.07 (not 0.10)   3 of 10   1 of 3               3 of 4
-    # 0.15    + 0.10 0.12         5 of 10   1 of 5               3 of 4
-    # 0.20    + 0.16 0.18         7 of 10   2 of 7               2 of 4
-    # 0.25    + 0.22              8 of 10   3 of 8               1 of 4
-    # 0.30    + 0.27              9 of 10   3 of 9               1 of 4
+def test_cutoff_table_known_answer() -> None:
+    # Approved / defaults among them / defaulters caught: 2/0/4, 3/1/3, 5/1/3, 7/2/2, 8/3/1, 9/3/1
     expected = pd.DataFrame(
         {
             "cutoff": [0.05, 0.10, 0.15, 0.20, 0.25, 0.30],
@@ -168,9 +156,8 @@ def test_cutoff_table_on_the_hand_computed_example() -> None:
     pd.testing.assert_frame_equal(cutoff_table(CUTOFF_Y, CUTOFF_PD), expected)
 
 
-def test_cutoff_table_when_nobody_or_everybody_is_approved() -> None:
-    # Nobody has PD < 0.01, so the bad rate among the approved is undefined: NaN, not 0.
-    # Everybody has PD < 0.5: the bad rate is the overall 4 of 10, and no defaulter is caught.
+def test_cutoff_table_nobody_or_everybody() -> None:
+    # Nobody has PD < 0.01 (bad rate NaN); everybody has PD < 0.5 (bad rate 4 of 10).
     expected = pd.DataFrame(
         {
             "cutoff": [0.01, 0.5],
@@ -213,16 +200,8 @@ def test_cutoff_table_rejects_invalid_inputs(
         cutoff_table(y_true, pd_score)
 
 
-# The data behind the KS plot.
-
-
-def test_cumulative_shares_on_the_mixed_example() -> None:
-    # Non-defaulters score 0.1 and 0.8, defaulters 0.7 and 0.9. Share of each group scoring at
-    # or below each distinct score:
-    #   score           0.1  0.7  0.8  0.9
-    #   non-defaulters  1/2  1/2   1    1
-    #   defaulters       0   1/2  1/2   1
-    # The largest gap is 0.5, the KS of the mixed example.
+def test_cumulative_shares_known_answer() -> None:
+    # Goods score 0.1 and 0.8, bads 0.7 and 0.9; the largest gap, 0.5, is the KS of the example.
     labels, scores = np.array(MIXED_Y), np.array(MIXED_SCORES)
     grid, share_goods, share_bads = _cumulative_shares(labels, scores)
     np.testing.assert_allclose(grid, [0.1, 0.7, 0.8, 0.9])
@@ -230,16 +209,14 @@ def test_cumulative_shares_on_the_mixed_example() -> None:
     np.testing.assert_allclose(share_bads, [0.0, 0.5, 0.5, 1.0])
 
 
-def test_largest_cumulative_gap_equals_ks_statistic_with_ties() -> None:
-    # Rounded scores give many ties, where counting "at or below" (not "below") matters.
+def test_cumulative_gap_is_ks_with_ties() -> None:
+    # Rounded scores give ties, where counting "at or below" (not "below") matters.
     rng = np.random.default_rng(42)
     y = rng.integers(0, 2, size=500)
     scores = np.round(rng.normal(loc=0.8 * y, scale=1.0), 1)
     _, share_goods, share_bads = _cumulative_shares(y, scores)
     assert np.max(np.abs(share_goods - share_bads)) == pytest.approx(ks_statistic(y, scores))
 
-
-# Figures: the tests check that a PNG file is written, never its pixels.
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 ToyData = tuple[npt.NDArray[np.int_], npt.NDArray[np.float64]]
@@ -270,7 +247,7 @@ def test_reliability_curve_writes_a_png(
     assert_png_written(path)
 
 
-def test_ks_plot_writes_a_png_and_takes_a_string_path(tmp_path: Path, toy_pd: ToyData) -> None:
+def test_ks_plot_takes_a_string_path(tmp_path: Path, toy_pd: ToyData) -> None:
     y, pd_score = toy_pd
     path = tmp_path / "ks.png"
     returned = plot_ks(y, pd_score, str(path))
@@ -315,7 +292,7 @@ def test_reliability_curve_rejects_bad_binning(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_reliability_curve_rejects_probabilities_outside_0_1(tmp_path: Path) -> None:
+def test_reliability_curve_rejects_bad_pd(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match=r"\[0, 1\]"):
         plot_reliability_curve([0, 1], [0.2, 1.2], tmp_path / "reliability.png")
 
@@ -335,7 +312,7 @@ def test_plots_leave_no_pyplot_figure_open(tmp_path: Path, toy_pd: ToyData) -> N
     assert plt.get_fignums() == []
 
 
-def test_reliability_curves_of_three_models_write_a_png(tmp_path: Path, toy_pd: ToyData) -> None:
+def test_reliability_curves_write_a_png(tmp_path: Path, toy_pd: ToyData) -> None:
     y, pd_score = toy_pd
     path = tmp_path / "calibration.png"
     pds = {"calibrated": pd_score, "too high": np.sqrt(pd_score), "too low": pd_score / 2}
@@ -347,7 +324,7 @@ def test_reliability_curves_of_three_models_write_a_png(tmp_path: Path, toy_pd: 
     ("n_models", "message"),
     [pytest.param(0, "at least one", id="none"), pytest.param(4, "at most 3", id="four")],
 )
-def test_reliability_curves_reject_too_few_or_too_many_models(
+def test_reliability_curves_model_count(
     tmp_path: Path, toy_pd: ToyData, n_models: int, message: str
 ) -> None:
     y, pd_score = toy_pd
@@ -358,9 +335,7 @@ def test_reliability_curves_reject_too_few_or_too_many_models(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_reliability_curves_reject_a_model_of_the_wrong_length(
-    tmp_path: Path, toy_pd: ToyData
-) -> None:
+def test_reliability_curves_check_lengths(tmp_path: Path, toy_pd: ToyData) -> None:
     y, pd_score = toy_pd
     with pytest.raises(ValueError, match="same non-zero length"):
         plot_reliability_curves(y, {"ok": pd_score, "short": pd_score[:-1]}, tmp_path / "c.png")
@@ -381,10 +356,7 @@ def test_ks_panels_reject_no_models_and_one_class(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
-# --- metric_summary and update_metrics_json ---
-
-
-def test_metric_summary_matches_the_single_metrics() -> None:
+def test_metric_summary_matches_the_metrics() -> None:
     summary = metric_summary(MIXED_Y, MIXED_SCORES)
     assert summary["roc_auc"] == roc_auc(MIXED_Y, MIXED_SCORES)
     assert summary["gini"] == gini(MIXED_Y, MIXED_SCORES)
@@ -393,7 +365,7 @@ def test_metric_summary_matches_the_single_metrics() -> None:
     assert summary["brier"] == brier(MIXED_Y, MIXED_SCORES)
 
 
-def test_metric_summary_compares_mean_pd_with_the_default_rate() -> None:
+def test_metric_summary_mean_pd_and_rate() -> None:
     # Mean PD = (0.9 + 0.8 + 0.7 + 0.1) / 4 = 0.625; 2 defaults of 4 -> observed rate 0.5.
     summary = metric_summary(MIXED_Y, MIXED_SCORES)
     assert summary["mean_pd"] == pytest.approx(0.625)
@@ -403,7 +375,7 @@ def test_metric_summary_compares_mean_pd_with_the_default_rate() -> None:
     assert all(type(value) in (float, int) for value in summary.values())
 
 
-def test_metric_summary_rejects_probabilities_outside_0_1() -> None:
+def test_metric_summary_rejects_bad_pd() -> None:
     with pytest.raises(ValueError, match=r"\[0, 1\]"):
         metric_summary([0, 1], [0.2, 1.5])
 
@@ -414,7 +386,7 @@ def test_update_metrics_json_creates_the_file(tmp_path: Path) -> None:
     assert json.loads(path.read_text(encoding="utf-8")) == {"model_a": {"gini": 0.5}}
 
 
-def test_update_metrics_json_keeps_other_sections_and_replaces_its_own(tmp_path: Path) -> None:
+def test_update_metrics_json_replaces_only_its_sections(tmp_path: Path) -> None:
     path = tmp_path / "metrics.json"
     update_metrics_json(path, {"model_a": {"gini": 0.5, "ks": 0.4}, "model_b": {"gini": 0.3}})
     update_metrics_json(path, {"model_a": {"gini": 0.6}})
@@ -424,7 +396,7 @@ def test_update_metrics_json_keeps_other_sections_and_replaces_its_own(tmp_path:
     }
 
 
-def test_update_metrics_json_rejects_nan_and_leaves_the_file_intact(tmp_path: Path) -> None:
+def test_update_metrics_json_rejects_nan(tmp_path: Path) -> None:
     path = tmp_path / "metrics.json"
     update_metrics_json(path, {"model_a": {"gini": 0.5}})
     with pytest.raises(ValueError):
@@ -432,9 +404,12 @@ def test_update_metrics_json_rejects_nan_and_leaves_the_file_intact(tmp_path: Pa
     assert json.loads(path.read_text(encoding="utf-8")) == {"model_a": {"gini": 0.5}}
 
 
-# --- paired_bootstrap ---
-
-ALL_METRICS: dict[str, Metric] = {"gini": gini, "ks": ks_statistic, "pr_auc": pr_auc, "brier": brier}
+ALL_METRICS: dict[str, Metric] = {
+    "gini": gini,
+    "ks": ks_statistic,
+    "pr_auc": pr_auc,
+    "brier": brier,
+}
 
 
 @pytest.fixture
@@ -457,11 +432,13 @@ def test_identical_scores_give_a_zero_difference(bootstrap_data: ToyData) -> Non
         }, name
 
 
-def test_perfect_against_random_gives_an_interval_above_zero(bootstrap_data: ToyData) -> None:
+def test_perfect_beats_random(bootstrap_data: ToyData) -> None:
     y, _ = bootstrap_data
     perfect = np.where(y == 1, 0.9, 0.1)  # every default above every non-default
     random = np.random.default_rng(3).uniform(size=y.size)
-    result = paired_bootstrap(y, perfect, random, {"gini": gini, "ks": ks_statistic}, n_resamples=200)
+    result = paired_bootstrap(
+        y, perfect, random, {"gini": gini, "ks": ks_statistic}, n_resamples=200
+    )
     for name in ("gini", "ks"):
         assert result[name]["ci_low"] > 0
         assert result[name]["ci_low"] <= result[name]["difference"] <= result[name]["ci_high"]
@@ -483,7 +460,7 @@ def test_result_is_json_ready(bootstrap_data: ToyData) -> None:
     assert list(result) == list(ALL_METRICS)
 
 
-def test_stratified_resamples_keep_the_number_of_defaults() -> None:
+def test_stratified_resamples_keep_defaults() -> None:
     labels = np.array([0] * 90 + [1] * 10)
     rng = np.random.default_rng(0)
     for _ in range(20):
@@ -518,14 +495,11 @@ def test_paired_bootstrap_rejects_bad_input(
         paired_bootstrap(**{**arguments, **kwargs})
 
 
-# --- bootstrap_interval (one model) ---
-
 INTERVAL_METRICS: dict[str, Metric] = {"roc_auc": roc_auc, **ALL_METRICS}
 
 
-def test_perfect_scores_give_a_degenerate_interval_at_the_top(bootstrap_data: ToyData) -> None:
-    # Every default scores above every non-default. A stratified resample still holds both
-    # classes, and its rows keep that order, so every resample is perfect too.
+def test_perfect_scores_give_a_point_interval(bootstrap_data: ToyData) -> None:
+    # A stratified resample keeps both classes in perfect order, so every resample is perfect.
     y, _ = bootstrap_data
     perfect = np.where(y == 1, 0.9, 0.1)
     result = bootstrap_interval(y, perfect, INTERVAL_METRICS, n_resamples=100)
@@ -533,10 +507,8 @@ def test_perfect_scores_give_a_degenerate_interval_at_the_top(bootstrap_data: To
         assert result[name] == {"value": 1.0, "ci_low": 1.0, "ci_high": 1.0}, name
 
 
-def test_constant_scores_give_known_values_in_every_stratified_resample() -> None:
-    # 20 defaults among 100 applicants, all scored 0.5. Stratification keeps 20 defaults in each
-    # resample, so every resample has AUC 0.5, Gini 0, KS 0, average precision 0.2 (the
-    # default share) and Brier 0.25 ((0.5)^2 for everyone): the interval collapses to the value.
+def test_constant_scores_give_a_collapsed_interval() -> None:
+    # Every stratified resample has 20 of 100 defaults: AUC 0.5, AP 0.2 and Brier 0.25 each time.
     y = np.array([0] * 80 + [1] * 20)
     constant = np.full(y.size, 0.5)
     expected = {"roc_auc": 0.5, "gini": 0.0, "ks": 0.0, "pr_auc": 0.2, "brier": 0.25}
@@ -547,7 +519,7 @@ def test_constant_scores_give_known_values_in_every_stratified_resample() -> Non
         assert result[name]["ci_high"] == pytest.approx(value), name
 
 
-def test_value_is_the_metric_on_all_rows_and_lies_in_the_interval(bootstrap_data: ToyData) -> None:
+def test_value_lies_in_the_interval(bootstrap_data: ToyData) -> None:
     y, pd_score = bootstrap_data
     result = bootstrap_interval(y, pd_score, INTERVAL_METRICS, n_resamples=200)
     for name, metric in INTERVAL_METRICS.items():
@@ -555,10 +527,8 @@ def test_value_is_the_metric_on_all_rows_and_lies_in_the_interval(bootstrap_data
         assert result[name]["ci_low"] < result[name]["value"] < result[name]["ci_high"], name
 
 
-def test_interval_uses_the_same_resamples_as_paired_bootstrap(bootstrap_data: ToyData) -> None:
-    # Against constant scores, whose Gini is 0 in every stratified resample, the paired
-    # difference equals the model's own Gini resample by resample. Same seed, same draws, so
-    # the two intervals must be identical.
+def test_interval_shares_paired_resamples(bootstrap_data: ToyData) -> None:
+    # Constant scores have Gini 0 in every resample, so the paired difference is the own Gini.
     y, pd_score = bootstrap_data
     constant = np.full(y.size, 0.5)
     paired = paired_bootstrap(y, pd_score, constant, {"gini": gini}, n_resamples=200, seed=42)

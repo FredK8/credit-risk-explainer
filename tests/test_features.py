@@ -34,7 +34,8 @@ def toy_train() -> pd.DataFrame:
 
     - DAYS_EMPLOYED without the two placeholders: -1000, -2000, -500, -3000 -> median -1500.
     - EXT_SOURCE_3 without NaN: 0.5, 0.7, 0.2, 0.6 -> median 0.55.
-    - CREDIT_TO_INCOME: 3.0, 2.0, 2.5, 2.0, 2.0, 1.5; ANNUITY_TO_INCOME: 0.15, NaN, 0.2, 0.1, 0.1, 0.1.
+    - CREDIT_TO_INCOME: 3.0, 2.0, 2.5, 2.0, 2.0, 1.5.
+    - ANNUITY_TO_INCOME: 0.15, NaN, 0.2, 0.1, 0.1, 0.1.
     """
     return pd.DataFrame(
         {
@@ -42,7 +43,14 @@ def toy_train() -> pd.DataFrame:
             "TARGET": [0, 1, 0, 0, 1, 0],
             "CODE_GENDER": pd.array(["M", "F", "F", "M", "XNA", "F"], dtype="str"),
             "NAME_FAMILY_STATUS": pd.array(
-                ["Married", "Single / not married", "Married", "Widow", "Civil marriage", "Separated"],
+                [
+                    "Married",
+                    "Single / not married",
+                    "Married",
+                    "Widow",
+                    "Civil marriage",
+                    "Separated",
+                ],
                 dtype="str",
             ),
             "CNT_FAM_MEMBERS": [2.0, 1.0, 3.0, 1.0, 2.0, np.nan],
@@ -86,7 +94,7 @@ class TestExcludedColumns:
         # D-08 keeps age and the number of children.
         assert {"numeric__DAYS_BIRTH", "numeric__CNT_CHILDREN"} <= set(names)
 
-    def test_output_does_not_depend_on_excluded_columns(self) -> None:
+    def test_output_ignores_excluded_columns(self) -> None:
         train = toy_train()
         changed = train.assign(
             SK_ID_CURR=train["SK_ID_CURR"] + 1000,
@@ -95,7 +103,6 @@ class TestExcludedColumns:
             NAME_FAMILY_STATUS=pd.array(["Widow"] * 6, dtype="str"),
             CNT_FAM_MEMBERS=9.0,
         )
-        # Fitted on either frame, and applied to either frame, the output is the same.
         np.testing.assert_array_equal(
             build_preprocessor().fit_transform(train), build_preprocessor().fit_transform(changed)
         )
@@ -110,7 +117,7 @@ class TestExcludedColumns:
 
 
 class TestPlaceholderToNaN:
-    def test_placeholder_becomes_nan_with_the_flag_set(self) -> None:
+    def test_placeholder_becomes_nan_and_a_flag(self) -> None:
         frame = toy_train()
         before = frame.copy()
         result = PlaceholderToNaN().fit_transform(frame)
@@ -145,7 +152,7 @@ class TestAddRatios:
         assert result["A_TO_B"].isna().tolist() == [True, False]
         assert result["A_TO_B"].iloc[1] == 0.5
 
-    def test_preprocessor_without_ratios_has_no_ratio_columns(self) -> None:
+    def test_preprocessor_without_ratios(self) -> None:
         ratio_names = {ratio.name for ratio in AFFORDABILITY_RATIOS}
         with_ratios = model_feature_names(build_preprocessor().fit(toy_train()))
         without = model_feature_names(build_preprocessor(with_ratios=False).fit(toy_train()))
@@ -154,12 +161,11 @@ class TestAddRatios:
 
 
 class TestMissingValues:
-    def test_missing_category_and_indicators_follow_d07(self) -> None:
+    def test_missing_values_follow_d07(self) -> None:
         names = model_feature_names(build_preprocessor().fit(toy_train()))
         assert "categorical__OCCUPATION_TYPE_MISSING" in names
         indicators = {name for name in names if "__missingindicator_" in name}
-        # Numeric columns with NaN in train. DAYS_EMPLOYED has NaN after D-02 but keeps only
-        # the flag, and CNT_FAM_MEMBERS is dropped before imputation.
+        # DAYS_EMPLOYED keeps only the D-02 flag; CNT_FAM_MEMBERS is dropped before imputing.
         assert indicators == {
             "numeric__missingindicator_AMT_ANNUITY",
             "numeric__missingindicator_ANNUITY_TO_INCOME",
@@ -175,13 +181,15 @@ class TestFittedOnTrainOnly:
         days_imputer = fitted_step(preprocessor, "days_employed", "impute")
         days_scaler = fitted_step(preprocessor, "days_employed", "scale")
         numeric_imputer = fitted_step(preprocessor, "numeric", "impute")
-        medians = dict(zip(numeric_imputer.feature_names_in_, numeric_imputer.statistics_))
+        medians = dict(
+            zip(numeric_imputer.feature_names_in_, numeric_imputer.statistics_, strict=True)
+        )
         assert days_imputer.statistics_.tolist() == [-1500.0]
         # After imputation: -1000, -1500, -2000, -500, -1500, -3000 -> mean -9500 / 6.
         assert days_scaler.mean_[0] == pytest.approx(-9500 / 6)
         assert medians["EXT_SOURCE_3"] == pytest.approx(0.55)
 
-    def test_transforming_valid_uses_train_statistics_and_changes_nothing(self) -> None:
+    def test_valid_uses_train_statistics(self) -> None:
         preprocessor = build_preprocessor().fit(toy_train())
         days_scaler = fitted_step(preprocessor, "days_employed", "scale")
         numeric_imputer = fitted_step(preprocessor, "numeric", "impute")
@@ -215,7 +223,7 @@ class TestSklearnContract:
 
 
 class TestAsCategory:
-    def test_categories_are_learned_in_fit_with_missing_added(self) -> None:
+    def test_categories_are_learned_in_fit(self) -> None:
         step = AsCategory().fit(toy_train())
         # Only the non-numeric columns; values sorted, MISSING added.
         assert step.categories_ == {
@@ -231,7 +239,7 @@ class TestAsCategory:
             "OCCUPATION_TYPE": ("Drivers", "Laborers", MISSING_CATEGORY),
         }
 
-    def test_nan_becomes_missing_and_numerics_are_untouched(self) -> None:
+    def test_nan_becomes_missing(self) -> None:
         frame = toy_train()
         before = frame.copy()
         result = AsCategory().fit_transform(frame)
@@ -249,18 +257,16 @@ class TestAsCategory:
         pd.testing.assert_frame_equal(result[numeric], frame[numeric])  # NaN stays NaN
         pd.testing.assert_frame_equal(frame, before)  # the input is not changed
 
-    def test_unseen_category_becomes_nan_and_codes_match_train(self) -> None:
+    def test_unseen_category_becomes_nan(self) -> None:
         step = AsCategory().fit(toy_train())
-        valid = toy_valid().assign(
-            OCCUPATION_TYPE=pd.array(["Pilots", "Drivers"], dtype="str")
-        )
+        valid = toy_valid().assign(OCCUPATION_TYPE=pd.array(["Pilots", "Drivers"], dtype="str"))
         occupation = step.transform(valid)["OCCUPATION_TYPE"]
         assert occupation.isna().tolist() == [True, False]
         # Same category list, so "Drivers" has the same code as in train.
         assert list(occupation.cat.categories) == ["Drivers", "Laborers", MISSING_CATEGORY]
         assert occupation.cat.codes.tolist() == [-1, 0]
 
-    def test_values_with_spaces_colons_and_commas_are_kept_as_they_are(self) -> None:
+    def test_punctuation_in_values_is_kept(self) -> None:
         frame = pd.DataFrame(
             {"ORGANIZATION_TYPE": pd.array(["Trade: type 7", "Spouse, partner", None], dtype="str")}
         )
@@ -296,16 +302,15 @@ class TestTreePreprocessor:
 
 
 class TestDescriptions:
-    def test_every_column_the_tree_preprocessor_creates_has_a_description(self) -> None:
+    def test_created_columns_have_descriptions(self) -> None:
         train = toy_train()
         created = set(build_tree_preprocessor().fit_transform(train).columns) - set(train.columns)
         assert created == {"CREDIT_TO_INCOME", "ANNUITY_TO_INCOME", PLACEHOLDER_FLAG}
         assert created <= set(ENGINEERED_DESCRIPTIONS)
         assert all(ENGINEERED_DESCRIPTIONS[column].strip() for column in created)
 
-    def test_notes_name_raw_columns_the_pipeline_changes(self) -> None:
-        # DAYS_EMPLOYED keeps its raw name but loses the placeholder (D-02), so its Kaggle
-        # description gets a note rather than a replacement.
+    def test_notes_cover_changed_raw_columns(self) -> None:
+        # DAYS_EMPLOYED keeps its name but loses the placeholder (D-02): a note, not a new text.
         assert set(DESCRIPTION_NOTES) == {"DAYS_EMPLOYED"}
         assert "D-02" in DESCRIPTION_NOTES["DAYS_EMPLOYED"]
 

@@ -33,9 +33,27 @@ module-name = "credit_risk"
 testpaths = ["tests"]
 addopts = ["-ra"]
 
+[tool.ruff]
+line-length = 100
+extend-exclude = ["notebooks"]  # exploration only
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "I", "UP", "SIM", "C4", "RUF"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+disallow_subclassing_any = false  # the sklearn transformer bases are untyped
+
+[[tool.mypy.overrides]]
+module = ["joblib.*", "pandas.*", "shap.*", "sklearn.*"]  # no type hints or stubs installed
+ignore_missing_imports = true
+
 [dependency-groups]
 dev = [
     "jupyter>=1.1.1",
+    "mypy>=2.4.1",
     "pytest>=9.2.0",
+    "ruff>=0.17.6",
     "scipy>=1.18.1",
 ]

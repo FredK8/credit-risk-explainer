@@ -17,13 +17,12 @@ from credit_risk.final_eval import (
     mismatches,
 )
 
-# The hand-computed cutoff example of test_evaluate.py: at 0.10, the applicants at 0.02, 0.04
-# and 0.07 are approved (0.10 itself is not), one of them a defaulter; 3 of 4 defaulters rejected.
+# At 0.10: PDs 0.02, 0.04 and 0.07 approved (one defaulter); 3 of 4 defaulters rejected.
 CUTOFF_Y = [0, 0, 1, 0, 0, 1, 0, 1, 0, 1]
 CUTOFF_PD = [0.02, 0.04, 0.07, 0.10, 0.12, 0.16, 0.18, 0.22, 0.27, 0.40]
 
 
-def test_check_not_evaluated_refuses_a_second_run() -> None:
+def test_second_run_is_refused() -> None:
     check_not_evaluated({"lightgbm": {}})  # no test_final yet: allowed
     with pytest.raises(RuntimeError, match="evaluated once"):
         check_not_evaluated({"lightgbm": {}, FINAL_SECTION: {}})
@@ -45,13 +44,15 @@ def test_mismatches(computed: Any, reported: Any, expected: list[str]) -> None:
     assert mismatches(computed, reported) == expected
 
 
-def test_check_reproduced_names_the_differing_fields() -> None:
+def test_check_reproduced_names_the_fields() -> None:
     check_reproduced("model", {"valid": {"gini": 0.5}}, {"valid": {"gini": 0.5}})
-    with pytest.raises(RuntimeError, match=r"model does not reproduce.*valid\.gini.*before the test"):
+    with pytest.raises(
+        RuntimeError, match=r"model does not reproduce.*valid\.gini.*before the test"
+    ):
         check_reproduced("model", {"valid": {"gini": 0.51}}, {"valid": {"gini": 0.5}})
 
 
-def test_cutoff_row_on_the_hand_computed_example() -> None:
+def test_cutoff_row_known_answer() -> None:
     row = cutoff_row(CUTOFF_Y, CUTOFF_PD, 0.10)
     assert row == pytest.approx(
         {
@@ -64,7 +65,7 @@ def test_cutoff_row_on_the_hand_computed_example() -> None:
     assert all(type(value) is float for value in row.values())
 
 
-def test_interval_metrics_are_the_first_five_of_metric_summary() -> None:
+def test_interval_metrics_match_metric_summary() -> None:
     assert list(INTERVAL_METRICS) == list(metric_summary([0, 1], [0.2, 0.8]))[:5]
 
 
@@ -81,10 +82,16 @@ def toy_test() -> tuple[np.ndarray, dict[str, np.ndarray]]:
     }
 
 
-def test_final_entry_structure_and_values(toy_test: tuple[np.ndarray, dict[str, np.ndarray]]) -> None:
+def test_final_entry_structure_and_values(
+    toy_test: tuple[np.ndarray, dict[str, np.ndarray]],
+) -> None:
     y, test_pd = toy_test
-    valid_row = {"cutoff": 0.1, "approval_rate": 0.75, "bad_rate_among_approved": 0.046,
-                 "share_of_defaulters_caught": 0.576}
+    valid_row = {
+        "cutoff": 0.1,
+        "approval_rate": 0.75,
+        "bad_rate_among_approved": 0.046,
+        "share_of_defaulters_caught": 0.576,
+    }
     entry = final_entry(y, test_pd, valid_row, cutoff=0.10, n_resamples=30, seed=42)
 
     json.dumps(entry, allow_nan=False)  # JSON-ready, no NaN
@@ -102,7 +109,10 @@ def test_final_entry_structure_and_values(toy_test: tuple[np.ndarray, dict[str, 
     pair = entry["paired_bootstrap"]
     assert (pair["a"], pair["b"]) == ("lightgbm", "logreg_baseline")
     assert list(pair["metrics"]) == ["gini", "ks", "pr_auc", "brier"]
-    gini_difference = entry["models"]["lightgbm"]["test"]["gini"] - entry["models"]["logreg_baseline"]["test"]["gini"]
+    gini_difference = (
+        entry["models"]["lightgbm"]["test"]["gini"]
+        - entry["models"]["logreg_baseline"]["test"]["gini"]
+    )
     assert pair["metrics"]["gini"]["difference"] == pytest.approx(gini_difference)
 
 

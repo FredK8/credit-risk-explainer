@@ -1,23 +1,7 @@
-"""Evaluation of a binary probability-of-default model: metrics, a cutoff table and figures.
+"""Evaluation of a binary PD model: metrics, bootstrap intervals, a cutoff table and figures.
 
-Everything here is stateless, so it is plain functions (CLAUDE.md). Each function takes
-``y_true`` (0/1 labels, 1 = default) and a score or predicted probability, and checks the inputs.
-
-- The metrics return a Python float, ready for reports/metrics.json. Definitions chosen by
-  Andrew (2026-11-27): KS is the absolute two-sample statistic max |TPR - FPR|; PR-AUC is
-  average precision.
-- ``cutoff_table`` lays out the approval-versus-risk trade-off at several PD cutoffs. It does
-  not pick a cutoff.
-- ``plot_reliability_curve`` and ``plot_ks`` write a PNG and return its path. They draw on a
-  bare matplotlib Figure, never pyplot, so no window or notebook output appears and no figure
-  stays open. ``plot_reliability_curves`` (up to three models on one plot) and
-  ``plot_ks_panels`` (one panel per model) compare models in the same style.
-- ``metric_summary`` bundles all metrics for one set of predictions, and
-  ``update_metrics_json`` writes such results into reports/metrics.json.
-- ``paired_bootstrap`` compares two models on the same applicants: the difference of each
-  metric with a bootstrap confidence interval over those applicants.
-- ``bootstrap_interval`` gives one model's metrics a bootstrap confidence interval, drawn the
-  same way as ``paired_bootstrap``.
+Plain functions of ``y_true`` (1 = default) and a score; KS is max |TPR - FPR|, PR-AUC is
+average precision. Figures use a bare matplotlib Figure, so no window opens or stays open.
 """
 
 from __future__ import annotations
@@ -38,22 +22,19 @@ from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_s
 
 from credit_risk.data import PROJECT_ROOT
 
-# Every reported number is written here by code, never typed by hand (CLAUDE.md).
+# Every reported number is written here by code, never typed by hand.
 METRICS_PATH = PROJECT_ROOT / "reports" / "metrics.json"
 FIGURES_DIR = PROJECT_ROOT / "reports" / "figures"
 
-# PD cutoffs for cutoff_table: 5% to 30% in steps of 5 points. A tuple of literals, so the default
-# cannot be changed in place and carries no float noise (np.arange gives 0.15000000000000002).
+# Literals, not np.arange, so the default carries no float noise (0.15000000000000002).
 DEFAULT_CUTOFFS: tuple[float, ...] = (0.05, 0.10, 0.15, 0.20, 0.25, 0.30)
 
 # A metric as the functions below define it: (labels, scores) -> float.
 Metric = Callable[[npt.ArrayLike, npt.ArrayLike], float]
-# Percentiles of the bootstrap differences that bound a 95% interval. Literals, as for the cutoffs:
-# (1 - 0.95) / 2 * 100 would give 2.5000000000000022.
+# Bounds of a 95% interval; literals, since (1 - 0.95) / 2 * 100 gives 2.5000000000000022.
 _CI_PERCENTILES = (2.5, 97.5)
 
-# Figure style: the first three slots of a colour-blind-checked categorical palette for the data,
-# neutral inks for text, a recessive grid and axes.
+# Colour-blind-checked palette slots for the data, neutral inks for text, recessive grid and axes.
 _SERIES_1 = "#257de0"  # blue
 _SERIES_2 = "#f47230"  # orange; below 3:1 contrast on white, so its line also gets a text label
 _SERIES_3 = "#00b894"  # aqua; below 3:1 too, so every series also has its own marker and a legend
@@ -70,7 +51,7 @@ _DPI = 150
 
 
 def roc_auc(y_true: npt.ArrayLike, y_score: npt.ArrayLike) -> float:
-    """Area under the ROC curve: the chance that a random default scores above a random non-default."""
+    """Area under the ROC curve: the chance a random default scores above a random non-default."""
     labels, scores = _check_inputs(y_true, y_score, both_classes=True)
     return float(roc_auc_score(labels, scores))
 
@@ -356,9 +337,7 @@ def plot_reliability_curves(
         observed, predicted = calibration_curve(labels, proba, n_bins=n_bins, strategy=strategy)
         curves.append((label, observed, predicted))
     output = _check_png_path(path)
-    # One range for both axes, so the diagonal runs corner to corner. It stops just above the
-    # data, because PDs crowd near 0 when the default rate is about 8%. The cap of 1.05 rather
-    # than 1 keeps a point at a default rate of 1.0 from being cut in half by the frame.
+    # One range just above the data for both axes (PDs crowd near 0); 1.05 keeps a point at 1 whole.
     highest = max(float(max(observed.max(), predicted.max())) for _, observed, predicted in curves)
     limit = min(1.05, 1.1 * highest) if highest > 0 else 1.0
 
@@ -376,7 +355,8 @@ def plot_reliability_curves(
         linestyle="--",
         label="Perfect calibration",
     )
-    for (label, observed, predicted), color, marker in zip(curves, _SERIES, _MARKERS):
+    # Up to three curves, so the palette and the markers can be longer than ``curves``.
+    for (label, observed, predicted), color, marker in zip(curves, _SERIES, _MARKERS, strict=False):
         ax.plot(
             predicted,
             observed,
@@ -390,8 +370,7 @@ def plot_reliability_curves(
         )
     ax.set_xlim(0, limit)
     ax.set_ylim(0, limit)
-    # Model labels can be long ("lightgbm + isotonic (8 quantile bins)"): two side by side
-    # would be cut off at the figure edge, so several models get one legend row each.
+    # Long labels side by side would be cut at the figure edge, so several models get a row each.
     _add_legend(fig, ncols=2 if len(curves) == 1 else 1)
     return _save_png(fig, output)
 
@@ -439,7 +418,9 @@ def plot_ks_panels(
     output = _check_png_path(path)
     fig = Figure(figsize=(5.2 * len(checked), 4.8), layout="constrained")
     axes = fig.subplots(1, len(checked), sharey=True, squeeze=False)[0]
-    for index, (ax, (label, (labels, model_scores))) in enumerate(zip(axes, checked.items())):
+    for index, (ax, (label, (labels, model_scores))) in enumerate(
+        zip(axes, checked.items(), strict=True)
+    ):
         _style_axes(
             ax,
             title="",
@@ -484,8 +465,7 @@ def _draw_ks(
         markeredgewidth=1,
         label="KS gap",
     )
-    # Name both lines at the KS point, where they are furthest apart. Both are CDFs and never
-    # fall, so no line passes above-left of the upper point or below-right of the lower point.
+    # Label both lines at the KS point; CDFs never fall, so no line crosses the two labels.
     upper, lower = ("goods", "bads") if goods_on_top else ("bads", "goods")
     for name, y, offset, ha, va in (
         (upper, high, (-6, 6), "right", "bottom"),
@@ -513,7 +493,8 @@ def _check_inputs(
         raise ValueError("y_true and the scores must be 1-D arrays")
     if len(labels) == 0 or len(labels) != len(scores):
         raise ValueError(
-            f"y_true and the scores must have the same non-zero length, got {len(labels)} and {len(scores)}"
+            "y_true and the scores must have the same non-zero length, "
+            f"got {len(labels)} and {len(scores)}"
         )
     if not np.isin(labels, (0, 1)).all():
         raise ValueError("y_true must contain only 0 and 1")
@@ -574,8 +555,7 @@ def _cumulative_shares(
 
 
 def _check_png_path(path: str | os.PathLike[str]) -> Path:
-    # Without this check, savefig("figure") would quietly write figure.png, so the returned
-    # path would not be the file.
+    # Otherwise savefig("figure") would quietly write figure.png, not the returned path.
     output = Path(path)
     if output.suffix.lower() != ".png":
         raise ValueError(
@@ -587,9 +567,7 @@ def _check_png_path(path: str | os.PathLike[str]) -> Path:
 def _new_axes(
     figsize: tuple[float, float], *, title: str, xlabel: str, ylabel: str
 ) -> tuple[Figure, Axes]:
-    # A bare Figure, not pyplot: pyplot would hand the figure to the active backend (a window,
-    # or a notebook cell's output) and keep it open until closed. This one is never shown and is
-    # freed once the plot function returns.
+    # A bare Figure, not pyplot: never shown, never left open, freed when the plot returns.
     fig = Figure(figsize=figsize, layout="constrained")
     ax: Axes = fig.subplots()
     _style_axes(ax, title=title, xlabel=xlabel, ylabel=ylabel)
@@ -608,8 +586,7 @@ def _style_axes(ax: Axes, *, title: str, xlabel: str, ylabel: str) -> None:
 
 
 def _add_legend(fig: Figure, *, ncols: int, axes: Axes | None = None) -> None:
-    # Below the plot, outside the axes, so it can never cover a line or a label. With ``axes``
-    # only that panel's entries are listed; otherwise every panel's.
+    # Below the plot, outside the axes, so it never covers a line; ``axes`` limits it to a panel.
     handles = axes.get_legend_handles_labels() if axes is not None else ()
     fig.legend(
         *handles,

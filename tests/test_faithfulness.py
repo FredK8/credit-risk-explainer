@@ -35,9 +35,14 @@ EXPLANATION: dict[str, Any] = {
     "pd": 0.12,
     "factors": [
         {"feature": "EXT_SOURCE_3", "direction": "raises risk"},
-        {"feature": "AFFORDABILITY", "direction": "lowers risk",
-         "members": [{"feature": "AMT_CREDIT", "direction": "raises risk"},
-                     {"feature": "AMT_GOODS_PRICE", "direction": "lowers risk"}]},
+        {
+            "feature": "AFFORDABILITY",
+            "direction": "lowers risk",
+            "members": [
+                {"feature": "AMT_CREDIT", "direction": "raises risk"},
+                {"feature": "AMT_GOODS_PRICE", "direction": "lowers risk"},
+            ],
+        },
         {"feature": "DAYS_EMPLOYED", "direction": "raises risk"},
         {"feature": "EXT_SOURCE_2", "direction": "lowers risk"},
         {"feature": "OCCUPATION_TYPE", "direction": "raises risk"},
@@ -48,12 +53,16 @@ APPLICANT = SampledApplicant(sk_id=1, stratum="high", pd=0.12)
 
 
 def answer(*factors: tuple[str, str], decision: str = "reject", pd_value: float = 0.12) -> Any:
-    return parse_answer(json.dumps({
-        "decision": decision,
-        "pd": pd_value,
-        "factors": [{"feature": f, "direction": d} for f, d in factors],
-        "summary": "Пояснення.",
-    }))
+    return parse_answer(
+        json.dumps(
+            {
+                "decision": decision,
+                "pd": pd_value,
+                "factors": [{"feature": f, "direction": d} for f, d in factors],
+                "summary": "Пояснення.",
+            }
+        )
+    )
 
 
 def pds(n: int = 1000, seed: int = 0) -> pd.Series:
@@ -62,7 +71,7 @@ def pds(n: int = 1000, seed: int = 0) -> pd.Series:
 
 
 class TestSample:
-    def test_thirty_disjoint_applicants_in_their_pools(self) -> None:
+    def test_thirty_applicants_in_their_pools(self) -> None:
         values = pds()
         sample = draw_sample(values, cutoff=0.10, spec=SPEC)
         assert len(sample) == 30
@@ -78,7 +87,7 @@ class TestSample:
             else:
                 assert abs(s.pd - 0.10) <= 0.01
 
-    def test_same_inputs_same_sample_whatever_the_row_order(self) -> None:
+    def test_sample_ignores_row_order(self) -> None:
         values = pds()
         first = draw_sample(values, 0.10, SPEC)
         assert draw_sample(values.sample(frac=1.0, random_state=1), 0.10, SPEC) == first
@@ -90,9 +99,12 @@ class TestSample:
             draw_sample(pds(), cutoff=0.9, spec=SPEC)
 
     @pytest.mark.parametrize(
-        "kwargs", [dict(low_quantile=0.9, high_quantile=0.1, near_band=0.01),
-                   dict(low_quantile=0.1, high_quantile=0.9, near_band=0.0),
-                   dict(low_quantile=0.1, high_quantile=0.9, near_band=0.01, n_per_stratum=0)],
+        "kwargs",
+        [
+            {"low_quantile": 0.9, "high_quantile": 0.1, "near_band": 0.01},
+            {"low_quantile": 0.1, "high_quantile": 0.9, "near_band": 0.0},
+            {"low_quantile": 0.1, "high_quantile": 0.9, "near_band": 0.01, "n_per_stratum": 0},
+        ],
     )
     def test_invalid_spec_raises(self, kwargs: dict[str, Any]) -> None:
         with pytest.raises(ValueError):
@@ -101,28 +113,49 @@ class TestSample:
 
 class TestScoreAnswer:
     def test_perfect_answer(self) -> None:
-        a = answer(("EXT_SOURCE_3", "raises risk"), ("AFFORDABILITY", "lowers risk"), ("DAYS_EMPLOYED", "raises risk"))
+        a = answer(
+            ("EXT_SOURCE_3", "raises risk"),
+            ("AFFORDABILITY", "lowers risk"),
+            ("DAYS_EMPLOYED", "raises risk"),
+        )
         s = score_answer(APPLICANT, a, EXPLANATION, SCORE, allow_group_members=False, attempts=1)
         assert (s.top3_recall, s.n_cited, s.n_hallucinated, s.n_wrong_direction) == (1.0, 3, 0, 0)
-        assert s.valid_json and s.first_attempt_valid and s.decision_matches and s.pd_abs_error == 0.0
+        assert (
+            s.valid_json and s.first_attempt_valid and s.decision_matches and s.pd_abs_error == 0.0
+        )
 
-    def test_wrong_direction_and_missing_top_factor_lower_recall(self) -> None:
+    def test_wrong_direction_lowers_recall(self) -> None:
         # Top 3: EXT_SOURCE_3 (wrong direction), AFFORDABILITY (right), DAYS_EMPLOYED (not cited).
-        a = answer(("EXT_SOURCE_3", "lowers risk"), ("AFFORDABILITY", "lowers risk"), ("EXT_SOURCE_2", "lowers risk"))
+        a = answer(
+            ("EXT_SOURCE_3", "lowers risk"),
+            ("AFFORDABILITY", "lowers risk"),
+            ("EXT_SOURCE_2", "lowers risk"),
+        )
         s = score_answer(APPLICANT, a, EXPLANATION, SCORE, allow_group_members=False, attempts=2)
         assert s.top3_recall == pytest.approx(1 / 3)
         assert s.n_wrong_direction == 1 and s.n_hallucinated == 0
         assert s.first_attempt_valid is False and s.attempts == 2
 
     def test_hallucinated_factors_and_group_members(self) -> None:
-        a = answer(("EXT_SOURCE_3", "raises risk"), ("AMT_CREDIT", "raises risk"), ("CODE_GENDER", "raises risk"))
-        strict = score_answer(APPLICANT, a, EXPLANATION, SCORE, allow_group_members=False, attempts=1)
+        a = answer(
+            ("EXT_SOURCE_3", "raises risk"),
+            ("AMT_CREDIT", "raises risk"),
+            ("CODE_GENDER", "raises risk"),
+        )
+        strict = score_answer(
+            APPLICANT, a, EXPLANATION, SCORE, allow_group_members=False, attempts=1
+        )
         assert strict.n_hallucinated == 2  # a member cited alone and a feature never returned
-        lenient = score_answer(APPLICANT, a, EXPLANATION, SCORE, allow_group_members=True, attempts=1)
+        lenient = score_answer(
+            APPLICANT, a, EXPLANATION, SCORE, allow_group_members=True, attempts=1
+        )
         assert lenient.n_hallucinated == 1
-        assert allowed_features(EXPLANATION, allow_group_members=True) >= {"AMT_CREDIT", "AMT_GOODS_PRICE"}
+        assert allowed_features(EXPLANATION, allow_group_members=True) >= {
+            "AMT_CREDIT",
+            "AMT_GOODS_PRICE",
+        }
 
-    def test_member_with_the_wrong_direction_counts_when_members_are_allowed(self) -> None:
+    def test_member_direction_counts_when_allowed(self) -> None:
         a = answer(("AMT_GOODS_PRICE", "raises risk"))
         s = score_answer(APPLICANT, a, EXPLANATION, SCORE, allow_group_members=True, attempts=1)
         assert (s.n_hallucinated, s.n_wrong_direction) == (0, 1)
@@ -138,10 +171,27 @@ class TestScoreAnswer:
         assert (s.valid_json, s.top3_recall, s.n_cited, s.decision_matches) == (False, 0.0, 0, None)
 
 
-def score(stratum: str, recall: float, cited: int, hallucinated: int, valid: bool = True, attempts: int = 1) -> AnswerScore:
-    return AnswerScore(1, stratum, valid, valid and attempts == 1, attempts, recall if valid else 0.0,
-                       cited if valid else 0, hallucinated if valid else 0, 0,
-                       True if valid else None, 0.0 if valid else None)  # type: ignore[arg-type]
+def score(
+    stratum: str,
+    recall: float,
+    cited: int,
+    hallucinated: int,
+    valid: bool = True,
+    attempts: int = 1,
+) -> AnswerScore:
+    return AnswerScore(
+        sk_id=1,
+        stratum=stratum,  # type: ignore[arg-type]
+        valid_json=valid,
+        first_attempt_valid=valid and attempts == 1,
+        attempts=attempts,
+        top3_recall=recall if valid else 0.0,
+        n_cited=cited if valid else 0,
+        n_hallucinated=hallucinated if valid else 0,
+        n_wrong_direction=0,
+        decision_matches=True if valid else None,
+        pd_abs_error=0.0 if valid else None,
+    )
 
 
 class TestSummary:
@@ -167,9 +217,15 @@ class TestSummary:
     def test_thresholds(self) -> None:
         overall = summarize(self.SCORES)["overall"]
         passed = check_thresholds(overall, Thresholds(0.75, 0.6, 0.25))
-        assert passed == {"valid_json_rate": True, "top3_recall": False, "hallucinated_factor_rate": False}
+        assert passed == {
+            "valid_json_rate": True,
+            "top3_recall": False,
+            "hallucinated_factor_rate": False,
+        }
         none_cited = summarize([score("low", 0.0, 0, 0)])["overall"]
-        assert check_thresholds(none_cited, Thresholds(0, 0, 1))["hallucinated_factor_rate"] is False
+        assert (
+            check_thresholds(none_cited, Thresholds(0, 0, 1))["hallucinated_factor_rate"] is False
+        )
 
     def test_report_has_aggregates_only(self, tmp_path: Path) -> None:
         summary = summarize(self.SCORES)
@@ -186,9 +242,21 @@ class TestSummary:
 
 class TestCacheAndCollection:
     def test_key_changes_with_every_setting(self) -> None:
-        base = dict(model="m", prompt="p", cutoff=0.1, sk_id=1, max_attempts=3)
-        keys = {cache_key(**base)} | {cache_key(**{**base, k: v}) for k, v in
-                                      dict(model="n", prompt="q", cutoff=0.2, sk_id=2, max_attempts=1).items()}
+        base: dict[str, Any] = {
+            "model": "m",
+            "prompt": "p",
+            "cutoff": 0.1,
+            "sk_id": 1,
+            "max_attempts": 3,
+        }
+        other: dict[str, Any] = {
+            "model": "n",
+            "prompt": "q",
+            "cutoff": 0.2,
+            "sk_id": 2,
+            "max_attempts": 1,
+        }
+        keys = {cache_key(**base)} | {cache_key(**{**base, k: v}) for k, v in other.items()}
         assert len(keys) == 6
 
     def test_answers_are_cached_and_reused(self, tmp_path: Path) -> None:
@@ -204,11 +272,15 @@ class TestCacheAndCollection:
             return LLMResult(valid, 1, (), (ToolCall("score_applicant", {"sk_id": 1}, True),), 0)
 
         slept: list[float] = []
-        records = collect_answers(sample, explain, cache, lambda i: f"k{i}", pause_s=5.0, sleep=slept.append)
+        records = collect_answers(
+            sample, explain, cache, lambda i: f"k{i}", pause_s=5.0, sleep=slept.append
+        )
         assert calls == [1, 2] and slept == [5.0, 5.0]
         assert answer_from_record(records[1]) == valid
         assert records[2]["answer"] is None and "no valid answer" in records[2]["error"]
-        again = collect_answers(sample, explain, cache, lambda i: f"k{i}", pause_s=5.0, sleep=slept.append)
+        again = collect_answers(
+            sample, explain, cache, lambda i: f"k{i}", pause_s=5.0, sleep=slept.append
+        )
         assert calls == [1, 2] and again == records  # served from the cache, no new call, no pause
 
     def test_record_round_trip(self) -> None:
@@ -231,23 +303,49 @@ def load_run_eval() -> Any:
 
 
 class TestRunEvalCli:
-    FULL = [
-        "--variant", "A", "--prompt", "prompts/system.md", "--model", "m", "--cutoff", "0.1",
-        "--low-quantile", "0.1", "--high-quantile", "0.9", "--near-band", "0.01",
-        "--allow-group-members", "no",
-        "--min-valid-json-rate", "0.9", "--min-top3-recall", "0.8", "--max-hallucinated-factor-rate", "0.05",
-    ]
+    FULL = (
+        "--variant",
+        "A",
+        "--prompt",
+        "prompts/system.md",
+        "--model",
+        "m",
+        "--cutoff",
+        "0.1",
+        "--low-quantile",
+        "0.1",
+        "--high-quantile",
+        "0.9",
+        "--near-band",
+        "0.01",
+        "--allow-group-members",
+        "no",
+        "--min-valid-json-rate",
+        "0.9",
+        "--min-top3-recall",
+        "0.8",
+        "--max-hallucinated-factor-rate",
+        "0.05",
+    )
 
     def test_all_choices_parse(self) -> None:
         args = load_run_eval().parse_args(self.FULL)
         assert args.allow_group_members == "no" and args.min_top3_recall == 0.8
 
     @pytest.mark.parametrize(
-        "flag", ["--model", "--cutoff", "--near-band", "--allow-group-members",
-                 "--min-valid-json-rate", "--min-top3-recall", "--max-hallucinated-factor-rate"],
+        "flag",
+        [
+            "--model",
+            "--cutoff",
+            "--near-band",
+            "--allow-group-members",
+            "--min-valid-json-rate",
+            "--min-top3-recall",
+            "--max-hallucinated-factor-rate",
+        ],
     )
     def test_criteria_and_choices_have_no_defaults(self, flag: str) -> None:
         position = self.FULL.index(flag)
-        without = self.FULL[:position] + self.FULL[position + 2:]
+        without = self.FULL[:position] + self.FULL[position + 2 :]
         with pytest.raises(SystemExit):
             load_run_eval().parse_args(without)

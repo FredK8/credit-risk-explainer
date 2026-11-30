@@ -1,7 +1,7 @@
-"""Tests for credit_risk.data.
+"""Tests for credit_risk.data on tiny made-up CSV files in tmp_path.
 
-The synthetic tests write tiny made-up CSV files to tmp_path and always run, also in CI.
-TestApplicationTrainData checks the real Kaggle file and is skipped when data/raw is absent.
+TestApplicationTrainData checks the real Kaggle file, on aggregates only, and is skipped when
+that file is absent (e.g. in CI).
 """
 
 import copy
@@ -31,12 +31,8 @@ APPLICATION_CSV = (
     "2,1,Revolving loans,\n"
     "3,0,Cash loans,2500.5\n"
 )
-BUREAU_CSV = (
-    "SK_ID_CURR,SK_ID_BUREAU,CREDIT_ACTIVE\n"
-    "1,10,Closed\n"
-    "1,11,Active\n"
-    "2,12,Active\n"
-)
+BUREAU_CSV = "SK_ID_CURR,SK_ID_BUREAU,CREDIT_ACTIVE\n1,10,Closed\n1,11,Active\n2,12,Active\n"
+REAL_APPLICATION_CSV = DataPaths.default().raw_dir / APPLICATION_TRAIN.filename
 
 
 def write_csv(directory: Path, filename: str, text: str) -> None:
@@ -111,7 +107,7 @@ class TestCsvTableReader:
 
     def test_empty_id_raises(self, tmp_path: Path) -> None:
         write_csv(tmp_path, APPLICATION_TRAIN.filename, "SK_ID_CURR,TARGET\n1,0\n,1\n")
-        with pytest.raises(ValueError, match="cannot read .*NA values"):
+        with pytest.raises(ValueError, match=r"cannot read .*NA values"):
             CsvTableReader(tmp_path).read(APPLICATION_TRAIN)
 
     def test_rows_longer_than_header_raise(self, tmp_path: Path) -> None:
@@ -175,10 +171,7 @@ class ApplicationSummary:
 
 @pytest.fixture(scope="module")
 def application_summary() -> ApplicationSummary:
-    """Read SK_ID_CURR and TARGET once per module and keep only aggregates.
-
-    Only TestApplicationTrainData requests it, so it never runs when that class is skipped.
-    """
+    """SK_ID_CURR and TARGET read once per module and reduced to aggregates."""
     reader = CsvTableReader(DataPaths.default().raw_dir)
     app = reader.read(APPLICATION_TRAIN, columns=["SK_ID_CURR", "TARGET"])
     return ApplicationSummary(
@@ -190,19 +183,15 @@ def application_summary() -> ApplicationSummary:
 
 
 @pytest.mark.skipif(
-    not DataPaths.default().raw_dir.is_dir(),
-    reason="data/raw not found (Kaggle data absent, e.g. in CI)",
+    not REAL_APPLICATION_CSV.is_file(),
+    reason=f"data/raw/{APPLICATION_TRAIN.filename} not found (Kaggle data absent, e.g. in CI)",
 )
 class TestApplicationTrainData:
-    """Checks on the real application_train.csv, made on aggregates only."""
-
     def test_one_row_per_applicant(self, application_summary: ApplicationSummary) -> None:
         assert application_summary.n_duplicate_ids == 0
 
     def test_target_is_binary(self, application_summary: ApplicationSummary) -> None:
         assert application_summary.target_values == (0, 1)
 
-    def test_default_rate_between_7_and_9_percent(
-        self, application_summary: ApplicationSummary
-    ) -> None:
+    def test_default_rate_near_8_percent(self, application_summary: ApplicationSummary) -> None:
         assert 0.07 <= application_summary.default_rate <= 0.09

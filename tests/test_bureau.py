@@ -1,7 +1,6 @@
 """Tests for credit_risk.bureau and the bureau cleaning step, on tiny synthetic frames.
 
-Structure only: one row per SK_ID_CURR, rows and ids unchanged by the join, has_bureau right.
-The values of Andrew's features are not asserted (he checks them by hand); the queries below
+Structure only (one row per SK_ID_CURR, rows and ids kept, has_bureau right); the queries
 are toy queries written for these tests, not sql/bureau_features.sql.
 """
 
@@ -75,7 +74,7 @@ class TestReadSql:
 
 
 class TestRunSql:
-    def test_one_row_per_applicant_from_the_registered_table(self, bureau: pd.DataFrame) -> None:
+    def test_one_row_per_applicant(self, bureau: pd.DataFrame) -> None:
         features = run_bureau_sql(bureau, TOY_QUERY)
         assert sorted(features["SK_ID_CURR"]) == [1, 3, 9]
         assert features["SK_ID_CURR"].is_unique
@@ -110,13 +109,17 @@ class TestJoin:
         assert joined.loc[joined[HAS_BUREAU] == 1, "N_CREDITS"].notna().all()
         assert joined["AMT_CREDIT"].tolist() == application["AMT_CREDIT"].tolist()
 
-    def test_no_bureau_records_at_all(self, bureau: pd.DataFrame, application: pd.DataFrame) -> None:
+    def test_no_bureau_records_at_all(
+        self, bureau: pd.DataFrame, application: pd.DataFrame
+    ) -> None:
         joined = join_bureau_features(application, run_bureau_sql(bureau.iloc[:0], TOY_QUERY))
         assert len(joined) == len(application)
         assert joined[HAS_BUREAU].tolist() == [0, 0, 0, 0]
 
     def test_column_clash_raises(self, bureau: pd.DataFrame, application: pd.DataFrame) -> None:
-        features = run_bureau_sql(bureau, "SELECT SK_ID_CURR, SUM(AMT) AS AMT_CREDIT FROM bureau GROUP BY 1")
+        features = run_bureau_sql(
+            bureau, "SELECT SK_ID_CURR, SUM(AMT) AS AMT_CREDIT FROM bureau GROUP BY 1"
+        )
         with pytest.raises(ValueError, match="AMT_CREDIT"):
             join_bureau_features(application, features)
 
@@ -143,7 +146,9 @@ def bureau_frame() -> pd.DataFrame:
 class TestCleanBureau:
     def test_as_returned_changes_nothing(self) -> None:
         step = CleanBureau(no_history="nan", negative_debt="keep", missing_debt="nan")
-        pd.testing.assert_frame_equal(step.fit_transform(bureau_frame()), bureau_frame(), check_dtype=False)
+        pd.testing.assert_frame_equal(
+            step.fit_transform(bureau_frame()), bureau_frame(), check_dtype=False
+        )
 
     def test_every_option(self) -> None:
         step = CleanBureau(no_history="zero", negative_debt="nan", missing_debt="zero")
@@ -153,22 +158,30 @@ class TestCleanBureau:
         assert np.isnan(debt[1])  # negative -> NaN
         assert debt[2] == 0.0  # missing with records -> 0
         assert debt[3] == 500.0
-        clipped = CleanBureau(no_history="nan", negative_debt="zero", missing_debt="nan").fit_transform(bureau_frame())
+        clipped = CleanBureau(
+            no_history="nan", negative_debt="zero", missing_debt="nan"
+        ).fit_transform(bureau_frame())
         assert clipped["BUREAU_TOTAL_DEBT"].tolist()[1] == 0.0
-        assert np.isnan(clipped["BUREAU_TOTAL_DEBT"][0]) and np.isnan(clipped["BUREAU_TOTAL_DEBT"][2])
+        assert np.isnan(clipped["BUREAU_TOTAL_DEBT"][0]) and np.isnan(
+            clipped["BUREAU_TOTAL_DEBT"][2]
+        )
 
     def test_input_frame_is_not_changed(self) -> None:
         frame = bureau_frame()
-        CleanBureau(no_history="zero", negative_debt="zero", missing_debt="zero").fit_transform(frame)
+        CleanBureau(no_history="zero", negative_debt="zero", missing_debt="zero").fit_transform(
+            frame
+        )
         pd.testing.assert_frame_equal(frame, bureau_frame())
 
     def test_unknown_option_raises(self) -> None:
         with pytest.raises(ValueError, match="negative_debt"):
             BureauOptions(no_history="nan", negative_debt="clip", missing_debt="nan")  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="no_history"):
-            CleanBureau(no_history="drop", negative_debt="keep", missing_debt="nan").fit(bureau_frame())
+            CleanBureau(no_history="drop", negative_debt="keep", missing_debt="nan").fit(
+                bureau_frame()
+            )
 
-    def test_tree_preprocessor_adds_the_step_only_with_options(self) -> None:
+    def test_step_only_with_options(self) -> None:
         plain = build_tree_preprocessor()
         assert "bureau" not in plain.named_steps
         options = BureauOptions(no_history="zero", negative_debt="keep", missing_debt="nan")
@@ -181,8 +194,6 @@ class TestCleanBureau:
 
 
 class TestBureauExperiment:
-    """lightgbm_with_bureau on synthetic applicants and records, with a toy query."""
-
     QUERY = (
         "SELECT SK_ID_CURR, COUNT(*) AS BUREAU_CREDIT_COUNT, "
         "SUM(CASE WHEN ACTIVE THEN 1 ELSE 0 END) AS BUREAU_ACTIVE_COUNT, "
@@ -216,7 +227,9 @@ class TestBureauExperiment:
             "paths": paths,
             "application": application,
             "sql_path": sql_path,
-            "split": DataSplit(train=train_ids, valid=tuple(valid["SK_ID_CURR"]), test=tuple(test["SK_ID_CURR"])),
+            "split": DataSplit(
+                train=train_ids, valid=tuple(valid["SK_ID_CURR"]), test=tuple(test["SK_ID_CURR"])
+            ),
             "roles": TrainRoles(
                 fit=tuple(fit["SK_ID_CURR"]),
                 early_stopping=tuple(stop["SK_ID_CURR"]),
@@ -231,7 +244,11 @@ class TestBureauExperiment:
         assert LIGHTGBM_WITH_BUREAU.bureau == BUREAU_AS_RETURNED
 
     def test_runs_without_reading_test_records(
-        self, setup: dict[str, object], toy_model: object, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+        self,
+        setup: dict[str, object],
+        toy_model: object,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
     ) -> None:
         import credit_risk.train as train
 
@@ -247,21 +264,38 @@ class TestBureauExperiment:
         x_valid, _ = features_and_target(setup["valid"])  # type: ignore[arg-type]
         reference = predict_pd(toy_model, x_valid)  # type: ignore[arg-type]
         entry = run_bureau_experiment(
-            setup["paths"], setup["application"], setup["split"], setup["roles"], reference,  # type: ignore[arg-type]
-            sql_path=setup["sql_path"], n_resamples=20,  # type: ignore[arg-type]
+            setup["paths"],
+            setup["application"],
+            setup["split"],
+            setup["roles"],
+            reference,  # type: ignore[arg-type]
+            sql_path=setup["sql_path"],
+            n_resamples=20,  # type: ignore[arg-type]
         )
         assert entry is not None
         assert seen and not seen[0] & setup["test_ids"]  # type: ignore[operator]
         assert entry["config"]["params"] == dict(LIGHTGBM_PARAMS)
-        assert entry["config"]["bureau"] == {"no_history": "nan", "negative_debt": "keep", "missing_debt": "nan"}
+        assert entry["config"]["bureau"] == {
+            "no_history": "nan",
+            "negative_debt": "keep",
+            "missing_debt": "nan",
+        }
         assert entry["n_features"] == toy_model.named_steps["model"].n_features_in_ + 5  # type: ignore[attr-defined]
         assert entry["valid"]["n_rows"] == len(setup["valid"])  # type: ignore[arg-type]
         assert 0 < entry["bureau"]["valid"]["share_with_bureau"] < 1
-        assert set(entry["paired_bootstrap_vs_lightgbm"]["metrics"]) == {"gini", "ks", "pr_auc", "brier"}
+        assert set(entry["paired_bootstrap_vs_lightgbm"]["metrics"]) == {
+            "gini",
+            "ks",
+            "pr_auc",
+            "brier",
+        }
         assert entry["paired_bootstrap_vs_lightgbm"]["b"] == "lightgbm"
 
     def test_empty_sql_skips_with_a_message(
-        self, setup: dict[str, object], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        self,
+        setup: dict[str, object],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         import credit_risk.train as train
@@ -270,12 +304,18 @@ class TestBureauExperiment:
         empty = tmp_path / "empty.sql"
         empty.write_text("-- not written yet", encoding="utf-8")
         entry = run_bureau_experiment(
-            setup["paths"], setup["application"], setup["split"], setup["roles"], [],  # type: ignore[arg-type]
+            setup["paths"],
+            setup["application"],
+            setup["split"],
+            setup["roles"],
+            [],  # type: ignore[arg-type]
             sql_path=empty,
         )
         assert entry is None
         assert "skipped" in capsys.readouterr().out
 
-    def test_config_gets_bureau_only_when_used(self, toy_model: object, toy_parts: dict[str, pd.DataFrame]) -> None:
+    def test_config_gets_bureau_only_when_used(
+        self, toy_model: object, toy_parts: dict[str, pd.DataFrame]
+    ) -> None:
         result = lightgbm_result(LIGHTGBM, toy_model, toy_parts["valid"])  # type: ignore[arg-type]
         assert "bureau" not in result["config"]

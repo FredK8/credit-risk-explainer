@@ -1,22 +1,7 @@
-"""Stage 3 plumbing: bureau aggregates from ``sql/bureau_features.sql``, joined onto the
-application rows.
+"""Bureau aggregates from ``sql/bureau_features.sql`` (DuckDB), joined onto the application rows.
 
-The SQL is Andrew's. It reads a table called ``bureau`` (no file paths) and returns one row
-per SK_ID_CURR that has bureau records. This module only runs it and joins the result:
-
-- ``read_bureau_sql``: the query text, or None while the file is missing or holds only
-  comments and whitespace (the experiment is then skipped).
-- ``run_bureau_sql``: registers a bureau DataFrame as ``bureau`` in a fresh in-memory DuckDB
-  connection, runs the query and checks one row per SK_ID_CURR.
-- ``join_bureau_features``: LEFT JOIN onto the application frame on SK_ID_CURR, plus the 0/1
-  flag ``has_bureau``. Every application row stays, in its order; applicants without bureau
-  records get missing features and has_bureau = 0.
-
-No leakage: each value comes from one applicant's own bureau records and nothing is fitted on
-other applicants, so the join can run on the whole application table before the split. How
-missing and negative values are then treated is a model choice (``features.CleanBureau``).
-
-DuckDB 2.0: ``con.sql(query).df()`` returns a pandas frame (checked on the installed 2.0.1).
+Each value uses one applicant's own records, so the join leaks nothing across applicants; how
+missing and negative values are treated is a model choice (``features.CleanBureau``, D-19).
 """
 
 from __future__ import annotations
@@ -32,7 +17,7 @@ from credit_risk.data import ID_COLUMN, PROJECT_ROOT
 BUREAU_SQL_PATH = PROJECT_ROOT / "sql" / "bureau_features.sql"
 BUREAU_TABLE = "bureau"  # the name the SQL reads (FROM bureau)
 HAS_BUREAU = "has_bureau"
-# The columns Andrew's SQL returns besides SK_ID_CURR (sql/bureau_features.sql).
+# The columns sql/bureau_features.sql returns besides SK_ID_CURR.
 BUREAU_FEATURES: tuple[str, ...] = (
     "BUREAU_CREDIT_COUNT",
     "BUREAU_ACTIVE_COUNT",
@@ -62,7 +47,7 @@ def run_bureau_sql(bureau: pd.DataFrame, sql: str) -> pd.DataFrame:
     """
     with duckdb.connect() as con:
         con.register(BUREAU_TABLE, bureau)
-        features = con.sql(sql).df()
+        features = con.sql(sql).df()  # a pandas frame (DuckDB 2.0)
     if ID_COLUMN not in features.columns:
         raise ValueError(f"the bureau query must return {ID_COLUMN}")
     repeated = features[ID_COLUMN].duplicated()
@@ -82,11 +67,12 @@ def join_bureau_features(application: pd.DataFrame, features: pd.DataFrame) -> p
     missing for applicants without bureau records. Raises if a feature column would overwrite
     an application column.
     """
-    clash = sorted((set(features.columns) - {ID_COLUMN}) & (set(application.columns) | {HAS_BUREAU}))
+    clash = sorted(
+        (set(features.columns) - {ID_COLUMN}) & (set(application.columns) | {HAS_BUREAU})
+    )
     if clash:
         raise ValueError(f"bureau columns {clash} already exist in the application frame")
-    # The query's ids come back as int64; cast them to the application's id dtype, so the
-    # joined SK_ID_CURR keeps that dtype.
+    # DuckDB returns int64 ids: cast them so the joined SK_ID_CURR keeps the application's dtype.
     features = features.astype({ID_COLUMN: application[ID_COLUMN].dtype})
     joined = application.merge(
         features, on=ID_COLUMN, how="left", validate="one_to_one", indicator=HAS_BUREAU

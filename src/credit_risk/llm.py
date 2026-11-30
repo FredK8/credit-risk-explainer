@@ -1,33 +1,7 @@
-"""Gemini explains one credit decision to an analyst through the two tools (Stage 5).
+"""Gemini explains one credit decision to an analyst through the two tools (google-genai 3.6).
 
-Flow for one applicant (google-genai 3.6, manual function calling):
-
-1. The system prompt (``prompts/system.md``, written by Andrew) and one user message with
-   the applicant's SK_ID_CURR.
-2. Gemini calls ``score_applicant`` and ``explain_decision``; tools.py answers. Every call
-   gets a function response, ``{"output": ...}`` or ``{"error": ...}``, sent back with the
-   model's own turn unchanged (Gemini 3 models need their thought signatures back).
-3. Gemini's final text must be one JSON object
-   ``{decision, pd, factors: [{feature, direction}], summary}``. ``parse_answer`` validates it
-   in code; an invalid answer is an error that goes back to the model with the reason, for at
-   most ``max_attempts`` answers in total.
-
-Determinism: temperature 0 (CLAUDE.md) and a fixed seed. Validation checks the format only;
-whether the cited factors are the ones explain_decision returned is the eval's job (Stage 7),
-so it is measured, not hidden by retries.
-
-Free-tier rate limits: a call that fails with HTTP 429 (or 500/503/504) is repeated after a
-pause that doubles each time, or after the delay the API asks for if that is longer.
-
-Run settings (D-21): ``GEMINI_MODEL`` = gemini-3.6-flash, at most 3 answers (the first plus
-two repairs) and 6 tool calls per applicant; the PD cutoff is ``tools.DECISION_CUTOFF``
-(0.10, D-20). ``prompts/system.md`` is a stub until Andrew writes it, and the CLI refuses to
-use a stub.
-
-The API key comes from ``GEMINI_API_KEY`` in ``.env`` (python-dotenv). It is never printed.
-
-Usage: ``uv run python -m credit_risk.llm <sk_id> [--model M] [--cutoff C] [--prompt PATH]``
-prints the validated JSON; ``--brief`` prints only its keys and the cited factors.
+Manual function calling, temperature 0, fixed seed (D-21); the JSON answer is validated in
+code (format only: faithfulness is the eval's job). The key comes from GEMINI_API_KEY.
 """
 
 from __future__ import annotations
@@ -65,12 +39,12 @@ GEMINI_MODEL = "gemini-3.6-flash"
 SYSTEM_PROMPT_PATH = PROJECT_ROOT / "prompts" / "system.md"
 ENV_PATH = PROJECT_ROOT / ".env"
 API_KEY_VARIABLE = "GEMINI_API_KEY"
-TEMPERATURE = 0.0  # CLAUDE.md
+TEMPERATURE = 0.0  # deterministic answers, so the eval needs no judge
 SEED = 42
 MAX_ATTEMPTS = 3  # D-21: answers per applicant, the first one plus at most two repairs
 MAX_TOOL_CALLS = 6  # D-21: function calls per applicant; two are needed, more means a loop
 REQUEST_TIMEOUT_MS = 120_000
-STUB_MARKER = "TODO (Andrew)"
+STUB_MARKER = "TODO (Andrew)"  # the text of prompts/system.md until the prompt is written
 
 ANSWER_KEYS: tuple[str, ...] = ("decision", "pd", "factors", "summary")
 FACTOR_KEYS: tuple[str, ...] = ("feature", "direction")
@@ -82,8 +56,7 @@ REPAIR_MESSAGE = (
     "Your last reply is not a valid answer: {reason}. Reply again with only the JSON object "
     "with the keys decision, pd, factors and summary, based on the tool results above."
 )
-# A reply wrapped in one Markdown code fence is unwrapped before parsing; anything else
-# around the JSON object makes it invalid.
+# One Markdown code fence around the JSON is unwrapped; any other text makes the reply invalid.
 _FENCE = re.compile(r"^```(?:json)?\s*\n(?P<body>.*)\n```$", re.DOTALL)
 
 
@@ -153,7 +126,7 @@ class RetryPolicy:
 
     def delay(self, retry: int, requested_s: float | None = None) -> float:
         """Seconds to wait before repeat number ``retry`` (0-based)."""
-        backoff = min(self.initial_delay_s * 2**retry, self.max_delay_s)
+        backoff: float = min(self.initial_delay_s * 2**retry, self.max_delay_s)
         return max(backoff, requested_s or 0.0)
 
 
@@ -237,7 +210,8 @@ def _parse_factors(raw: object) -> tuple[CitedFactor, ...]:
             raise InvalidAnswerError(f"factors[{position}].feature must be a non-empty string")
         if direction not in DIRECTIONS:
             raise InvalidAnswerError(
-                f"factors[{position}].direction must be one of {list(DIRECTIONS)}, got {direction!r}"
+                f"factors[{position}].direction must be one of {list(DIRECTIONS)}, "
+                f"got {direction!r}"
             )
         factors.append(CitedFactor(feature=feature, direction=direction))
     features = [f.feature for f in factors]
@@ -250,12 +224,13 @@ def _require_keys(data: Mapping[str, Any], keys: Sequence[str], what: str) -> No
     missing = [key for key in keys if key not in data]
     extra = sorted(set(data) - set(keys))
     if missing or extra:
-        raise InvalidAnswerError(f"{what} must have exactly the keys {list(keys)}; "
-                                 f"missing {missing}, unexpected {extra}")
+        raise InvalidAnswerError(
+            f"{what} must have exactly the keys {list(keys)}; missing {missing}, unexpected {extra}"
+        )
 
 
 def load_system_prompt(path: Path = SYSTEM_PROMPT_PATH) -> str:
-    """The system prompt; refuses the stub that marks a prompt Andrew has not written yet."""
+    """The system prompt; refuses the stub (STUB_MARKER) that stands in for an unwritten one."""
     if not path.is_file():
         raise FileNotFoundError(f"{path} not found")
     text = path.read_text(encoding="utf-8").strip()
@@ -271,13 +246,13 @@ def function_declarations() -> list[types.FunctionDeclaration]:
     """The two tools as Gemini function declarations: one integer argument, sk_id."""
     parameters = {
         "type": "object",
-        "properties": {
-            "sk_id": {"type": "integer", "description": "The applicant's SK_ID_CURR."}
-        },
+        "properties": {"sk_id": {"type": "integer", "description": "The applicant's SK_ID_CURR."}},
         "required": ["sk_id"],
     }
     return [
-        types.FunctionDeclaration(name=name, description=description, parameters_json_schema=parameters)
+        types.FunctionDeclaration(
+            name=name, description=description, parameters_json_schema=parameters
+        )
         for name, description in TOOL_DESCRIPTIONS.items()
     ]
 
@@ -386,7 +361,9 @@ class GeminiExplainer:
     def explain(self, sk_id: int) -> LLMResult:
         """The validated answer for one applicant; AnswerFailedError if none within budget."""
         contents = [
-            types.Content(role="user", parts=[types.Part.from_text(text=USER_MESSAGE.format(sk_id=sk_id))])
+            types.Content(
+                role="user", parts=[types.Part.from_text(text=USER_MESSAGE.format(sk_id=sk_id))]
+            )
         ]
         reasons: list[str] = []
         calls: list[ToolCall] = []
@@ -412,7 +389,9 @@ class GeminiExplainer:
             reasons,
         )
 
-    def _converse(self, contents: list[types.Content], calls: list[ToolCall]) -> tuple[str | None, int]:
+    def _converse(
+        self, contents: list[types.Content], calls: list[ToolCall]
+    ) -> tuple[str | None, int]:
         """Run model turns, answering function calls, until the model replies without one.
         ``contents`` and ``calls`` grow in place; returns the final text and the API repeats."""
         retries = 0
@@ -428,7 +407,9 @@ class GeminiExplainer:
             retries += repeats
             candidate = response.candidates[0] if response.candidates else None
             if candidate is None or candidate.content is None:
-                reason = candidate.finish_reason if candidate is not None else response.prompt_feedback
+                reason = (
+                    candidate.finish_reason if candidate is not None else response.prompt_feedback
+                )
                 return f"<no content: {reason}>", retries
             contents.append(candidate.content)  # unchanged: keeps thought signatures
             function_calls = response.function_calls or []
@@ -449,8 +430,7 @@ class GeminiExplainer:
                         )
                     )
                 )
-            # The Gemini Developer API accepts only the roles "user" and "model" (a live call
-            # with role="tool", as in the SDK README, fails with 400 INVALID_ARGUMENT).
+            # The Developer API accepts only "user" and "model": role="tool" fails with a 400.
             contents.append(types.Content(role="user", parts=parts))
 
 
@@ -464,8 +444,7 @@ def make_client(env_path: Path = ENV_PATH) -> Any:
     key = os.environ.get(API_KEY_VARIABLE)
     if not key:
         raise RuntimeError(f"{API_KEY_VARIABLE} is not set: put it in .env (never commit .env)")
-    # attempts=1 turns off the SDK's own retries, so RetryPolicy is the only one and every
-    # repeat is counted in LLMResult.api_retries; a request may take at most two minutes.
+    # attempts=1: RetryPolicy is the only retry, so LLMResult.api_retries counts every repeat.
     options = types.HttpOptions(
         retry_options=types.HttpRetryOptions(attempts=1), timeout=REQUEST_TIMEOUT_MS
     )
@@ -488,14 +467,26 @@ def brief(answer: Answer) -> dict[str, Any]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI: explain one valid applicant's decision with Gemini and print the validated JSON."""
-    parser = argparse.ArgumentParser(prog="python -m credit_risk.llm", description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(
+        prog="python -m credit_risk.llm", description=(__doc__ or "").split("\n")[0]
+    )
     parser.add_argument("sk_id", type=int, help="SK_ID_CURR of a valid applicant")
-    parser.add_argument("--model", default=GEMINI_MODEL, help=f"Gemini model (default {GEMINI_MODEL}, D-21)")
-    parser.add_argument("--cutoff", type=float, default=DECISION_CUTOFF,
-                        help=f"PD cutoff (default {DECISION_CUTOFF}, D-20)")
-    parser.add_argument("--prompt", type=Path, default=SYSTEM_PROMPT_PATH, help="system prompt file")
+    parser.add_argument(
+        "--model", default=GEMINI_MODEL, help=f"Gemini model (default {GEMINI_MODEL}, D-21)"
+    )
+    parser.add_argument(
+        "--cutoff",
+        type=float,
+        default=DECISION_CUTOFF,
+        help=f"PD cutoff (default {DECISION_CUTOFF}, D-20)",
+    )
+    parser.add_argument(
+        "--prompt", type=Path, default=SYSTEM_PROMPT_PATH, help="system prompt file"
+    )
     parser.add_argument("--max-attempts", type=int, default=MAX_ATTEMPTS)
-    parser.add_argument("--brief", action="store_true", help="print only the keys and cited factors")
+    parser.add_argument(
+        "--brief", action="store_true", help="print only the keys and cited factors"
+    )
     args = parser.parse_args(argv)
     # Checked before the prompt and the data are loaded, so a typo fails at once.
     if not args.model:

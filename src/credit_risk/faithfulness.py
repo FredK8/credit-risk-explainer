@@ -1,25 +1,7 @@
-"""Stage 7 eval: how faithful the LLM's answers are to the explain_decision tool.
+"""LLM faithfulness eval: answers scored deterministically against the tools, no LLM judge.
 
-Deterministic scoring, no LLM-as-judge (CLAUDE.md). For each applicant of a fixed sample the
-JSON answer is compared with what the tools return for that applicant:
-
-- valid JSON: the answer passed ``llm.parse_answer`` (finally, and on the first attempt);
-- top-3 recall with the correct direction: the share of explain_decision's top 3 factors
-  (largest |SHAP| first, AFFORDABILITY counted as one factor) that the answer cites with the
-  same direction; an invalid answer scores 0;
-- hallucinated factors: cited features that explain_decision did not return. Whether a member
-  of the AFFORDABILITY group counts as returned is a parameter (``allow_group_members``);
-- diagnostics, not criteria unless Andrew pre-registers them: decision equal to
-  score_applicant's, |pd - tool pd|, cited factors with the wrong direction.
-
-Sample: valid applicants only, seed 42, 10 per stratum: low PD, high PD and near the cutoff.
-The strata's bounds and the pass thresholds are Andrew's pre-registered choices, so they are
-parameters with no defaults (pending decisions, docs/queue.md).
-
-Answers are cached in ``eval/cache/`` (gitignored, D-17: an answer's summary can quote feature
-values), keyed by model, prompt text, cutoff and applicant, so an interrupted run resumes
-without new API calls. This module makes no API call itself; eval/run_eval.py wires it to
-llm.GeminiExplainer.
+Valid JSON, top-3 recall with the right direction and hallucinated factors; sample bounds and
+pass thresholds are pre-registered, so they have no defaults. Cache: eval/cache/ (D-17).
 """
 
 from __future__ import annotations
@@ -36,11 +18,11 @@ import numpy as np
 import pandas as pd
 
 from credit_risk.data import PROJECT_ROOT
-from credit_risk.llm import Answer, AnswerFailedError, LLMResult
+from credit_risk.llm import Answer, AnswerFailedError, LLMResult, parse_answer
 
 EVAL_CACHE_DIR = PROJECT_ROOT / "eval" / "cache"
 EVAL_REPORT_PATH = PROJECT_ROOT / "reports" / "eval.md"
-TOP_N = 3  # top-3 recall (Stage 7 spec)
+TOP_N = 3  # top-3 recall
 
 Stratum = Literal["low", "high", "near_cutoff"]
 STRATA: tuple[Stratum, ...] = ("low", "high", "near_cutoff")
@@ -49,7 +31,7 @@ STRATA: tuple[Stratum, ...] = ("low", "high", "near_cutoff")
 @dataclass(frozen=True)
 class SampleSpec:
     """Which valid applicants are explained: ``n_per_stratum`` drawn with ``seed`` from each of
-    three disjoint pools (pending decision for the bounds):
+    three disjoint pools:
 
     - near_cutoff: |PD - cutoff| <= ``near_band``;
     - low: PD at or below the ``low_quantile`` of the valid PDs, outside the near pool;
@@ -73,7 +55,7 @@ class SampleSpec:
 
 @dataclass(frozen=True)
 class Thresholds:
-    """Andrew's pre-registered pass criteria (DECISIONS.md before the first run). No defaults."""
+    """Pass criteria, pre-registered in DECISIONS.md before the first run. No defaults."""
 
     min_valid_json_rate: float
     min_top3_recall: float
@@ -89,7 +71,10 @@ class SampledApplicant:
 
 @dataclass(frozen=True)
 class AnswerScore:
-    """The deterministic score of one answer against the tools' output for that applicant."""
+    """The deterministic score of one answer against the tools' output for that applicant.
+
+    Decision match, PD error and wrong directions are diagnostics, not pass criteria.
+    """
 
     sk_id: int
     stratum: Stratum
@@ -104,7 +89,9 @@ class AnswerScore:
     pd_abs_error: float | None
 
 
-def draw_sample(pd_by_id: pd.Series, cutoff: float, spec: SampleSpec) -> tuple[SampledApplicant, ...]:
+def draw_sample(
+    pd_by_id: pd.Series, cutoff: float, spec: SampleSpec
+) -> tuple[SampledApplicant, ...]:
     """The eval sample from the valid PDs (index SK_ID_CURR), in stratum order, ids sorted
     within a stratum. The same PDs, cutoff and spec always give the same sample."""
     if pd_by_id.index.has_duplicates:
@@ -132,9 +119,10 @@ def draw_sample(pd_by_id: pd.Series, cutoff: float, spec: SampleSpec) -> tuple[S
 def allowed_features(explanation: Mapping[str, Any], *, allow_group_members: bool) -> set[str]:
     """The feature codes an answer may cite: the factors explain_decision returned, plus the
     members of group factors when ``allow_group_members``."""
-    allowed = {str(f["feature"]) for f in explanation["factors"]}
+    factors = explanation["factors"]
+    allowed = {str(f["feature"]) for f in factors}
     if allow_group_members:
-        allowed |= {str(m["feature"]) for f in explanation["factors"] for m in f.get("members", [])}
+        allowed |= {str(m["feature"]) for f in factors for m in f.get("members", [])}
     return allowed
 
 
@@ -151,14 +139,29 @@ def score_answer(
     """Score one answer (None when no valid answer came back) against the tools' output for the
     same applicant: ``explanation`` from explain_decision, ``score`` from score_applicant."""
     if answer is None:
-        return AnswerScore(applicant.sk_id, applicant.stratum, False, False, attempts, 0.0, 0, 0, 0, None, None)
+        return AnswerScore(
+            sk_id=applicant.sk_id,
+            stratum=applicant.stratum,
+            valid_json=False,
+            first_attempt_valid=False,
+            attempts=attempts,
+            top3_recall=0.0,
+            n_cited=0,
+            n_hallucinated=0,
+            n_wrong_direction=0,
+            decision_matches=None,
+            pd_abs_error=None,
+        )
     returned = {str(f["feature"]): str(f["direction"]) for f in explanation["factors"]}
     top = list(returned)[:top_n]
     cited = {f.feature: f.direction for f in answer.factors}
     hits = sum(1 for feature in top if cited.get(feature) == returned[feature])
     allowed = allowed_features(explanation, allow_group_members=allow_group_members)
-    members = {str(m["feature"]): str(m["direction"])
-               for f in explanation["factors"] for m in f.get("members", [])}
+    members = {
+        str(m["feature"]): str(m["direction"])
+        for f in explanation["factors"]
+        for m in f.get("members", [])
+    }
     reference = {**members, **returned} if allow_group_members else returned
     wrong = sum(1 for f, d in cited.items() if f in reference and reference[f] != d)
     return AnswerScore(
@@ -189,12 +192,18 @@ def summarize(scores: Sequence[AnswerScore]) -> dict[str, Any]:
             "valid_json_rate": len(valid) / len(group),
             "first_attempt_valid_rate": sum(s.first_attempt_valid for s in group) / len(group),
             "top3_recall": float(np.mean([s.top3_recall for s in group])),
-            "hallucinated_factor_rate": (sum(s.n_hallucinated for s in valid) / cited) if cited else None,
+            "hallucinated_factor_rate": (
+                sum(s.n_hallucinated for s in valid) / cited if cited else None
+            ),
             "share_of_answers_with_hallucination": (
                 sum(s.n_hallucinated > 0 for s in valid) / len(valid) if valid else None
             ),
-            "wrong_direction_rate": (sum(s.n_wrong_direction for s in valid) / cited) if cited else None,
-            "decision_match_rate": (sum(bool(s.decision_matches) for s in valid) / len(valid)) if valid else None,
+            "wrong_direction_rate": (
+                sum(s.n_wrong_direction for s in valid) / cited if cited else None
+            ),
+            "decision_match_rate": (
+                sum(bool(s.decision_matches) for s in valid) / len(valid) if valid else None
+            ),
             "max_pd_abs_error": max((s.pd_abs_error or 0.0 for s in valid), default=None),
         }
 
@@ -215,16 +224,22 @@ def check_thresholds(overall: Mapping[str, Any], thresholds: Thresholds) -> dict
     return {
         "valid_json_rate": overall["valid_json_rate"] >= thresholds.min_valid_json_rate,
         "top3_recall": overall["top3_recall"] >= thresholds.min_top3_recall,
-        "hallucinated_factor_rate": rate is not None and rate <= thresholds.max_hallucinated_factor_rate,
+        "hallucinated_factor_rate": (
+            rate is not None and rate <= thresholds.max_hallucinated_factor_rate
+        ),
     }
 
 
 def cache_key(*, model: str, prompt: str, cutoff: float, sk_id: int, max_attempts: int) -> str:
     """A stable key for one LLM answer: everything that changes the conversation."""
-    text = json.dumps(
-        {"model": model, "prompt": prompt, "cutoff": cutoff, "sk_id": sk_id, "max_attempts": max_attempts},
-        sort_keys=True,
-    )
+    settings = {
+        "model": model,
+        "prompt": prompt,
+        "cutoff": cutoff,
+        "sk_id": sk_id,
+        "max_attempts": max_attempts,
+    }
+    text = json.dumps(settings, sort_keys=True)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
 
 
@@ -255,7 +270,13 @@ class AnswerCache:
 def result_record(result: LLMResult | None, error: str | None) -> dict[str, Any]:
     """What is cached for one applicant: the answer (or the failure) and how it was reached."""
     if result is None:
-        return {"answer": None, "attempts": None, "error": error, "invalid_reasons": [], "tool_calls": []}
+        return {
+            "answer": None,
+            "attempts": None,
+            "error": error,
+            "invalid_reasons": [],
+            "tool_calls": [],
+        }
     return {
         "answer": result.answer.to_dict(),
         "attempts": result.attempts,
@@ -267,8 +288,6 @@ def result_record(result: LLMResult | None, error: str | None) -> dict[str, Any]
 
 def answer_from_record(record: Mapping[str, Any]) -> Answer | None:
     """The cached answer as an Answer (it was validated before it was cached)."""
-    from credit_risk.llm import parse_answer
-
     return None if record["answer"] is None else parse_answer(json.dumps(record["answer"]))
 
 
@@ -325,8 +344,9 @@ def write_eval_report(path: Path, entries: Mapping[str, Mapping[str, Any]]) -> P
     lines = [
         "# LLM faithfulness eval",
         "",
-        "Generated by `uv run python eval/run_eval.py` from reports/metrics.json [\"eval\"]. "
-        "Deterministic scoring against the explain_decision and score_applicant tools; no LLM judge.",
+        'Generated by `uv run python eval/run_eval.py` from reports/metrics.json ["eval"]. '
+        "Deterministic scoring against the explain_decision and score_applicant tools; "
+        "no LLM judge.",
     ]
     for variant, entry in entries.items():
         overall, thresholds, passed = entry["overall"], entry["thresholds"], entry["passed"]
@@ -344,18 +364,21 @@ def write_eval_report(path: Path, entries: Mapping[str, Mapping[str, Any]]) -> P
             f"{overall['valid_json_rate']:.2f} | {_mark(passed['valid_json_rate'])} |",
             f"| Top-3 recall with correct direction | >= {thresholds['min_top3_recall']:.2f} | "
             f"{overall['top3_recall']:.2f} | {_mark(passed['top3_recall'])} |",
-            f"| Hallucinated-factor rate | <= {thresholds['max_hallucinated_factor_rate']:.2f} | "
-            f"{_fmt(overall['hallucinated_factor_rate'])} | {_mark(passed['hallucinated_factor_rate'])} |",
+            "| Hallucinated-factor rate | "
+            f"<= {thresholds['max_hallucinated_factor_rate']:.2f} | "
+            f"{_fmt(overall['hallucinated_factor_rate'])} | "
+            f"{_mark(passed['hallucinated_factor_rate'])} |",
             "",
-            "| Stratum | n | Valid JSON | First-attempt valid | Top-3 recall | Hallucinated factors | "
-            "Wrong direction | Decision match |",
+            "| Stratum | n | Valid JSON | First-attempt valid | Top-3 recall "
+            "| Hallucinated factors | Wrong direction | Decision match |",
             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
         for name, rates in {**entry["by_stratum"], "all": overall}.items():
             lines.append(
                 f"| {name} | {rates['n_applicants']} | {rates['valid_json_rate']:.2f} | "
                 f"{rates['first_attempt_valid_rate']:.2f} | {rates['top3_recall']:.2f} | "
-                f"{_fmt(rates['hallucinated_factor_rate'])} | {_fmt(rates['wrong_direction_rate'])} | "
+                f"{_fmt(rates['hallucinated_factor_rate'])} | "
+                f"{_fmt(rates['wrong_direction_rate'])} | "
                 f"{_fmt(rates['decision_match_rate'])} |"
             )
     path.parent.mkdir(parents=True, exist_ok=True)

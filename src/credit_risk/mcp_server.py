@@ -1,23 +1,7 @@
-"""MCP server (Stage 6): the two credit tools for Claude Desktop or any other MCP client.
+"""MCP server: the two credit tools of tools.py for Claude Desktop or any other MCP client.
 
-mcp 2.3 (checked on the installed version): FastMCP was renamed ``MCPServer``
-(``mcp.server.mcpserver``); the decorator API is the same. The tools wrap tools.py:
-
-- ``score_applicant(sk_id)`` -> {pd, decision, cutoff};
-- ``explain_decision(sk_id)`` -> the PD and the top-5 factors (AFFORDABILITY as one group).
-
-Their descriptions are ``tools.TOOL_DESCRIPTIONS``, the same texts Gemini sees (llm.py).
-
-- Loading: the D-14 model and the valid applicants are loaded on the first tool call, not at
-  start, so the server answers the client's handshake and tool listing at once.
-- Errors: an unknown applicant, a bad argument or a missing cutoff come back as a tool error
-  with a clear message (``ToolError``); mcp hides the text of any other exception.
-- Transport: stdio. Nothing may be printed to stdout, which carries the protocol; the loaders
-  print nothing, and mcp logs to stderr.
-- The PD cutoff is ``tools.DECISION_CUTOFF`` (0.10, D-20). Tools built with ``cutoff=None``
-  make score_applicant return a tool error that says so, while explain_decision still works.
-
-Usage: ``uv run python -m credit_risk.mcp_server`` (see docs/claude_desktop.md).
+mcp 2.3 (``MCPServer``), stdio, so nothing may print to stdout; the model loads on the first
+tool call. Usage: ``uv run python -m credit_risk.mcp_server``.
 """
 
 from __future__ import annotations

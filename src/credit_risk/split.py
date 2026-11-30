@@ -1,16 +1,7 @@
-"""Train/validation/test split of application_train (D-05): stratified 70/15/15 by TARGET, seed 42.
+"""Train/valid/test split of application_train (D-05): stratified 70/15/15 by TARGET, seed 42.
 
-The split is saved as lists of SK_ID_CURR, so every later stage uses exactly the same rows,
-even if a future scikit-learn shuffles differently. Train fits models, valid is used for every
-choice, and test is not used before Stage 8.
-
-D-11: for LightGBM the train part is split again, stratified 80/10/10 with seed 42, into rows
-that fit the model, rows for early stopping and rows that fit the calibrator, so that no step
-fits on valid. These roles are not saved: they follow from the saved train ids, the seed and
-the scikit-learn version pinned in uv.lock.
-
-Usage: ``uv run python -m credit_risk.split`` writes ``data/processed/split_ids.parquet`` and
-the row and default counts per part to ``reports/metrics.json``.
+Saved as SK_ID_CURR lists; the D-11 train roles (80/10/10) follow from the train ids and seed.
+Usage: ``uv run python -m credit_risk.split`` writes data/processed/split_ids.parquet.
 """
 
 from __future__ import annotations
@@ -195,8 +186,7 @@ def _store_disjoint_parts(holder: object, names: Iterable[str]) -> None:
             raise ValueError(f"the {name} part is empty")
         if len(set(ids)) != len(ids):
             raise ValueError(f"the {name} part has repeated ids")
-        # object.__setattr__ is the documented way to set a field of a frozen dataclass
-        # during initialisation.
+        # The documented way to set a field of a frozen dataclass during initialisation.
         object.__setattr__(holder, name, ids)
     n_total = sum(len(getattr(holder, name)) for name in names)
     if len(set().union(*(getattr(holder, name) for name in names))) != n_total:
@@ -237,10 +227,7 @@ class SplitStore:
         if unknown:
             raise ValueError(f"{self._path.name} has unknown parts: {unknown}")
         return DataSplit(
-            **{
-                part: tuple(frame.loc[frame["part"] == part, ID_COLUMN].tolist())
-                for part in PARTS
-            }
+            **{part: tuple(frame.loc[frame["part"] == part, ID_COLUMN].tolist()) for part in PARTS}
         )
 
 
@@ -254,7 +241,12 @@ def main() -> None:
     summary = part_summary(split, frame)
     update_metrics_json(
         METRICS_PATH,
-        {"split": {"spec": {**asdict(spec), "stratify": TARGET_COLUMN, "decision": "D-05"}, **summary}},
+        {
+            "split": {
+                "spec": {**asdict(spec), "stratify": TARGET_COLUMN, "decision": "D-05"},
+                **summary,
+            }
+        },
     )
     for part, counts in summary.items():
         print(

@@ -1,7 +1,6 @@
 """Tests for credit_risk.llm with a scripted fake client: no network, no API key.
 
-The fake returns real google.genai response objects, so the code under test parses the same
-types the SDK returns. The tools run on the synthetic model of tests/conftest.py.
+The fake returns real google.genai response objects, so the code parses the SDK's own types.
 """
 
 import json
@@ -12,12 +11,12 @@ from typing import Any
 import pandas as pd
 import pytest
 from google.genai import errors, types
-from sklearn.pipeline import Pipeline
 
-from credit_risk.explain import FeatureNames, ShapExplainer
+from credit_risk.explain import ShapExplainer
 from credit_risk.llm import (
     REPAIR_MESSAGE,
     SEED,
+    STUB_MARKER,
     AnswerFailedError,
     GeminiExplainer,
     InvalidAnswerError,
@@ -35,7 +34,6 @@ from credit_risk.llm import (
     run_tool,
 )
 from credit_risk.tools import TOOL_DESCRIPTIONS, CreditTools, CutoffNotSetError
-from credit_risk.train import features_and_target
 
 VALID = {
     "decision": "reject",
@@ -48,12 +46,11 @@ VALID = {
 }
 
 
-# ---------- fake Gemini ----------
-
-
 def call_response(*calls: tuple[str, Any]) -> types.GenerateContentResponse:
     parts = [
-        types.Part(function_call=types.FunctionCall(id=f"call-{i}", name=name, args={"sk_id": sk_id}))
+        types.Part(
+            function_call=types.FunctionCall(id=f"call-{i}", name=name, args={"sk_id": sk_id})
+        )
         for i, (name, sk_id) in enumerate(calls)
     ]
     return types.GenerateContentResponse(
@@ -63,14 +60,28 @@ def call_response(*calls: tuple[str, Any]) -> types.GenerateContentResponse:
 
 def text_response(text: str) -> types.GenerateContentResponse:
     return types.GenerateContentResponse(
-        candidates=[types.Candidate(content=types.Content(role="model", parts=[types.Part(text=text)]))]
+        candidates=[
+            types.Candidate(content=types.Content(role="model", parts=[types.Part(text=text)]))
+        ]
     )
 
 
 def rate_limited(delay: str | None = "37s") -> errors.ClientError:
-    details = [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay}] if delay else []
+    details = (
+        [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay}]
+        if delay
+        else []
+    )
     return errors.ClientError(
-        429, {"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED", "details": details}}
+        429,
+        {
+            "error": {
+                "code": 429,
+                "message": "quota",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": details,
+            }
+        },
     )
 
 
@@ -80,7 +91,7 @@ class FakeModels:
         self.requests: list[dict[str, Any]] = []
 
     def generate_content(self, *, model: str, contents: list[types.Content], config: Any) -> Any:
-        # A copy of the list: the explainer keeps appending to the same one.
+        # A copy: the explainer keeps appending to the same list.
         self.requests.append({"model": model, "contents": list(contents), "config": config})
         item = next(self._script)
         if isinstance(item, Exception):
@@ -93,34 +104,24 @@ class FakeClient:
         self.models = FakeModels(script)
 
 
-# ---------- fixtures ----------
+@pytest.fixture(scope="module")
+def tools(toy_explainer: ShapExplainer, toy_applicants: pd.DataFrame) -> CreditTools:
+    return CreditTools(toy_explainer, toy_applicants, cutoff=0.1)
 
 
 @pytest.fixture(scope="module")
-def applicants(toy_parts: dict[str, pd.DataFrame]) -> pd.DataFrame:
-    features, _ = features_and_target(toy_parts["valid"])
-    return features
+def sk_id(toy_applicants: pd.DataFrame) -> int:
+    return int(toy_applicants.index[0])
 
 
-@pytest.fixture(scope="module")
-def tools(toy_model: Pipeline, applicants: pd.DataFrame) -> CreditTools:
-    return CreditTools(ShapExplainer(toy_model, FeatureNames({})), applicants, cutoff=0.1)
-
-
-@pytest.fixture(scope="module")
-def sk_id(applicants: pd.DataFrame) -> int:
-    return int(applicants.index[0])
-
-
-def explainer_for(client: FakeClient, tools: CreditTools, **config: Any) -> tuple[GeminiExplainer, list[float]]:
+def explainer_for(
+    client: FakeClient, tools: CreditTools, **config: Any
+) -> tuple[GeminiExplainer, list[float]]:
     slept: list[float] = []
     explainer = GeminiExplainer(
         client, tools, "system prompt", LLMConfig(model="gemini-test", **config), sleep=slept.append
     )
     return explainer, slept
-
-
-# ---------- parse_answer ----------
 
 
 class TestParseAnswer:
@@ -142,7 +143,10 @@ class TestParseAnswer:
             ("   ", "no text"),
             ("The answer is " + json.dumps(VALID), "not JSON"),
             (json.dumps([VALID]), "not an object"),
-            (json.dumps({k: v for k, v in VALID.items() if k != "summary"}), r"missing \['summary'\]"),
+            (
+                json.dumps({k: v for k, v in VALID.items() if k != "summary"}),
+                r"missing \['summary'\]",
+            ),
             (json.dumps({**VALID, "confidence": 0.9}), r"unexpected \['confidence'\]"),
             (json.dumps({**VALID, "decision": "approved"}), "decision must be one of"),
             (json.dumps({**VALID, "pd": True}), "pd must be a number"),
@@ -152,8 +156,14 @@ class TestParseAnswer:
             (json.dumps({**VALID, "factors": {"feature": "A"}}), "factors must be a list"),
             (json.dumps({**VALID, "factors": ["EXT_SOURCE_3"]}), r"factors\[0\] is not an object"),
             (json.dumps({**VALID, "factors": [{"feature": "A"}]}), r"missing \['direction'\]"),
-            (json.dumps({**VALID, "factors": [{"feature": "", "direction": "raises risk"}]}), "non-empty"),
-            (json.dumps({**VALID, "factors": [{"feature": "A", "direction": "up"}]}), "direction must be"),
+            (
+                json.dumps({**VALID, "factors": [{"feature": "", "direction": "raises risk"}]}),
+                "non-empty",
+            ),
+            (
+                json.dumps({**VALID, "factors": [{"feature": "A", "direction": "up"}]}),
+                "direction must be",
+            ),
             (json.dumps({**VALID, "factors": [VALID["factors"][0]] * 2}), "cited twice"),
             (json.dumps({**VALID, "summary": " "}), "summary must be"),
         ],
@@ -163,13 +173,10 @@ class TestParseAnswer:
             parse_answer(text)
 
 
-# ---------- prompt, declarations, config ----------
-
-
 class TestPromptAndConfig:
     def test_stub_prompt_is_refused(self, tmp_path: Path) -> None:
         stub = tmp_path / "system.md"
-        stub.write_text("TODO (Andrew)\n", encoding="utf-8")
+        stub.write_text(f"{STUB_MARKER}\n", encoding="utf-8")
         with pytest.raises(ValueError, match="stub"):
             load_system_prompt(stub)
         with pytest.raises(FileNotFoundError):
@@ -185,21 +192,18 @@ class TestPromptAndConfig:
             assert declaration.description == TOOL_DESCRIPTIONS[declaration.name]
             assert declaration.parameters_json_schema["required"] == ["sk_id"]
 
-    def test_temperature_zero_fixed_seed_and_manual_calls(self) -> None:
+    def test_generate_config(self) -> None:
         config = generate_config("prompt")
         assert config.temperature == 0.0
         assert config.seed == SEED
         assert config.system_instruction == "prompt"
         assert config.automatic_function_calling.disable is True
 
-    def test_config_needs_a_model_and_positive_budgets(self) -> None:
+    def test_config_needs_a_model_and_budgets(self) -> None:
         with pytest.raises(ValueError, match="model"):
             LLMConfig(model="")
         with pytest.raises(ValueError, match="at least 1"):
             LLMConfig(model="m", max_attempts=0)
-
-
-# ---------- tools dispatch ----------
 
 
 class TestRunTool:
@@ -227,15 +231,12 @@ class TestRunTool:
         assert ok is False
         assert message in result["error"]
 
-    def test_missing_cutoff_is_raised_not_sent_to_the_model(
-        self, toy_model: Pipeline, applicants: pd.DataFrame, sk_id: int
+    def test_missing_cutoff_is_raised(
+        self, toy_explainer: ShapExplainer, toy_applicants: pd.DataFrame, sk_id: int
     ) -> None:
-        no_cutoff = CreditTools(ShapExplainer(toy_model, FeatureNames({})), applicants, cutoff=None)
+        no_cutoff = CreditTools(toy_explainer, toy_applicants, cutoff=None)
         with pytest.raises(CutoffNotSetError):
             run_tool(no_cutoff, types.FunctionCall(name="score_applicant", args={"sk_id": sk_id}))
-
-
-# ---------- the conversation ----------
 
 
 class TestGeminiExplainer:
@@ -260,13 +261,13 @@ class TestGeminiExplainer:
         user, model_turn, tool_turn = second["contents"]
         assert str(sk_id) in user.parts[0].text
         assert model_turn.parts[0].function_call.name == "score_applicant"  # sent back unchanged
-        assert tool_turn.role == "user"  # the Developer API rejects role="tool"
+        assert tool_turn.role == "user"
         responses = [part.function_response for part in tool_turn.parts]
         assert [r.id for r in responses] == ["call-0", "call-1"]
         assert responses[0].response == {"output": tools.score_applicant(sk_id)}
         assert responses[1].response == {"output": tools.explain_decision(sk_id)}
 
-    def test_invalid_answer_gets_the_reason_and_another_try(self, tools: CreditTools, sk_id: int) -> None:
+    def test_invalid_answer_is_repaired(self, tools: CreditTools, sk_id: int) -> None:
         client = FakeClient([text_response("not json"), text_response(json.dumps(VALID))])
         explainer, _ = explainer_for(client, tools)
         result = explainer.explain(sk_id)
@@ -276,7 +277,7 @@ class TestGeminiExplainer:
         assert repair.role == "user"
         assert repair.parts[0].text.startswith(REPAIR_MESSAGE.split("{reason}")[0])
 
-    def test_no_valid_answer_within_the_budget_raises(self, tools: CreditTools, sk_id: int) -> None:
+    def test_no_valid_answer_raises(self, tools: CreditTools, sk_id: int) -> None:
         client = FakeClient([text_response("{}"), text_response("still not")])
         explainer, _ = explainer_for(client, tools, max_attempts=2)
         with pytest.raises(AnswerFailedError, match="2 attempts") as caught:
@@ -290,7 +291,9 @@ class TestGeminiExplainer:
             explainer.explain(sk_id)
 
     def test_rate_limit_waits_and_repeats(self, tools: CreditTools, sk_id: int) -> None:
-        client = FakeClient([rate_limited("37s"), rate_limited(None), text_response(json.dumps(VALID))])
+        client = FakeClient(
+            [rate_limited("37s"), rate_limited(None), text_response(json.dumps(VALID))]
+        )
         explainer, slept = explainer_for(client, tools)
         result = explainer.explain(sk_id)
         assert result.api_retries == 2
@@ -299,7 +302,7 @@ class TestGeminiExplainer:
 
 
 class TestRetry:
-    def test_delay_doubles_up_to_the_cap_and_honours_the_request(self) -> None:
+    def test_delay_doubles_up_to_the_cap(self) -> None:
         policy = RetryPolicy(initial_delay_s=10, max_delay_s=60)
         assert [policy.delay(k) for k in range(4)] == [10, 20, 40, 60]
         assert policy.delay(0, requested_s=37.0) == 37.0
@@ -308,20 +311,31 @@ class TestRetry:
         assert requested_retry_delay(rate_limited("12.5s")) == 12.5
         assert requested_retry_delay(rate_limited(None)) is None
 
-    def test_other_errors_raise_at_once_and_retries_end(self) -> None:
-        bad_request = errors.ClientError(400, {"error": {"code": 400, "message": "bad", "status": "INVALID_ARGUMENT"}})
+    def test_other_errors_raise_at_once(self) -> None:
+        bad_request = errors.ClientError(
+            400, {"error": {"code": 400, "message": "bad", "status": "INVALID_ARGUMENT"}}
+        )
         slept: list[float] = []
         with pytest.raises(errors.ClientError, match="400"):
-            generate_with_retry(FakeClient([bad_request]), model="m", contents=[], config=None,  # type: ignore[arg-type]
-                                retry=RetryPolicy(), sleep=slept.append)
+            generate_with_retry(
+                FakeClient([bad_request]),
+                model="m",
+                contents=[],
+                config=None,  # type: ignore[arg-type]
+                retry=RetryPolicy(),
+                sleep=slept.append,
+            )
         assert slept == []
         with pytest.raises(errors.ClientError, match="429"):
-            generate_with_retry(FakeClient([rate_limited()] * 3), model="m", contents=[], config=None,  # type: ignore[arg-type]
-                                retry=RetryPolicy(max_retries=2), sleep=slept.append)
+            generate_with_retry(
+                FakeClient([rate_limited()] * 3),
+                model="m",
+                contents=[],
+                config=None,  # type: ignore[arg-type]
+                retry=RetryPolicy(max_retries=2),
+                sleep=slept.append,
+            )
         assert len(slept) == 2
-
-
-# ---------- CLI and client ----------
 
 
 class TestCli:
@@ -335,9 +349,9 @@ class TestCli:
             main(["100002", "--cutoff", "1.5"])
         assert "strictly between 0 and 1" in capsys.readouterr().err
 
-    def test_defaults_pass_and_a_stub_prompt_is_refused_before_loading_data(self, tmp_path: Path) -> None:
+    def test_refuses_a_stub_prompt(self, tmp_path: Path) -> None:
         stub = tmp_path / "system.md"
-        stub.write_text("TODO (Andrew)", encoding="utf-8")
+        stub.write_text(STUB_MARKER, encoding="utf-8")
         with pytest.raises(ValueError, match="stub"):
             main(["100002", "--prompt", str(stub)])
 

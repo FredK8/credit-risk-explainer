@@ -1,26 +1,7 @@
-"""Stage 7: run the LLM faithfulness eval on a fixed sample of 30 valid applicants.
+"""Run the LLM faithfulness eval on a fixed sample of 30 valid applicants (calls the Gemini API).
 
-This script calls the Gemini API (free tier). Answers are cached in eval/cache/ (gitignored),
-so an interrupted run resumes where it stopped and a rerun with the same model, prompt and
-cutoff makes no new calls. Rate limits: llm.RetryPolicy waits and repeats a call on HTTP 429
-and busy-server errors, and the run pauses ``--pause-s`` seconds after each new answer. If the
-quota is exhausted for the day the run stops with the API error; the answers so far stay cached.
-
-Every choice that changes the result is an argument without a default: the model, the cutoff,
-the sample's bounds, whether a member of the AFFORDABILITY group counts as a returned factor,
-and the pre-registered thresholds (DECISIONS.md, written before the first run). The scoring is
-in credit_risk.faithfulness.
-
-Usage (values below are placeholders, not decisions):
-
-    uv run python eval/run_eval.py --variant A --prompt prompts/system.md \\
-        --model <model> --cutoff <cutoff> \\
-        --low-quantile <q> --high-quantile <q> --near-band <band> \\
-        --allow-group-members <yes|no> \\
-        --min-valid-json-rate <x> --min-top3-recall <x> --max-hallucinated-factor-rate <x>
-
-Writes reports/metrics.json ["eval"][variant] (ids and numbers only) and reports/eval.md.
-Prints aggregates only; no answer text and no feature values.
+Every result-changing choice is a required argument (``--help``); answers are cached in
+eval/cache/. Writes metrics.json["eval"][variant] and reports/eval.md (aggregates only).
 """
 
 from __future__ import annotations
@@ -60,7 +41,9 @@ from credit_risk.tools import CreditTools, check_cutoff
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog="python eval/run_eval.py", description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(
+        prog="python eval/run_eval.py", description=(__doc__ or "").split("\n")[0]
+    )
     parser.add_argument("--variant", required=True, help="prompt variant label, e.g. A or B")
     parser.add_argument("--prompt", type=Path, required=True)
     parser.add_argument("--model", required=True)
@@ -73,7 +56,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--min-top3-recall", type=float, required=True)
     parser.add_argument("--max-hallucinated-factor-rate", type=float, required=True)
     parser.add_argument("--max-attempts", type=int, default=MAX_ATTEMPTS)
-    parser.add_argument("--pause-s", type=float, default=6.0, help="pause after each new answer (free tier)")
+    parser.add_argument(
+        "--pause-s", type=float, default=6.0, help="pause after each new answer (free tier)"
+    )
     return parser.parse_args(argv)
 
 
@@ -81,8 +66,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     cutoff = check_cutoff(args.cutoff)
     prompt = load_system_prompt(args.prompt)
-    spec = SampleSpec(low_quantile=args.low_quantile, high_quantile=args.high_quantile, near_band=args.near_band)
-    thresholds = Thresholds(args.min_valid_json_rate, args.min_top3_recall, args.max_hallucinated_factor_rate)
+    spec = SampleSpec(
+        low_quantile=args.low_quantile, high_quantile=args.high_quantile, near_band=args.near_band
+    )
+    thresholds = Thresholds(
+        args.min_valid_json_rate, args.min_top3_recall, args.max_hallucinated_factor_rate
+    )
     allow_members = args.allow_group_members == "yes"
     config = LLMConfig(model=args.model, max_attempts=args.max_attempts)
 
@@ -94,7 +83,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         explainer.explain,
         AnswerCache(EVAL_CACHE_DIR),
         lambda sk_id: cache_key(
-            model=args.model, prompt=prompt, cutoff=cutoff, sk_id=sk_id, max_attempts=args.max_attempts
+            model=args.model,
+            prompt=prompt,
+            cutoff=cutoff,
+            sk_id=sk_id,
+            max_attempts=args.max_attempts,
         ),
         pause_s=args.pause_s,
         sleep=sleep_with_note,
@@ -129,7 +122,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     overall = summary["overall"]
     print(
         f"variant {args.variant}: valid JSON {overall['valid_json_rate']:.2f}, top-3 recall "
-        f"{overall['top3_recall']:.2f}, hallucinated-factor rate {overall['hallucinated_factor_rate']}; "
+        f"{overall['top3_recall']:.2f}, hallucinated-factor rate "
+        f"{overall['hallucinated_factor_rate']}; "
         f"passed {passed}"
     )
 

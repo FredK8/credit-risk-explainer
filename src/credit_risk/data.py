@@ -1,9 +1,6 @@
 """Raw Home Credit tables: schema contracts, CSV reading and exact parquet copies.
 
-Classes hold state or a contract (paths, table specs, a reader and a store bound to a
-directory); stateless steps are plain functions. Directories are passed in, so tests run
-on a temporary folder without the Kaggle data.
-
+Directories are passed in, so tests run on a temporary folder without the Kaggle data.
 Usage: ``uv run python -m credit_risk.data`` writes ``data/processed/<table>.parquet``.
 """
 
@@ -16,8 +13,7 @@ from types import MappingProxyType
 
 import pandas as pd
 
-# This file is src/credit_risk/data.py, so parents[2] is the repo root. That holds because
-# uv installs the project in editable mode: the package is imported from inside the repo.
+# src/credit_risk/data.py -> the repo root; holds because uv installs the project editable.
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 # The applicant id (unique per row of application_train) and the label (1 = default).
@@ -54,14 +50,11 @@ class TableSpec:
     dtypes: Mapping[str, str] = field(hash=False)
 
     def __post_init__(self) -> None:
-        # Copy first, so the caller's dict cannot change the spec later, then wrap the copy
-        # in a read-only view. object.__setattr__ is the documented way to set a field of a
-        # frozen dataclass during initialisation.
+        # Copy, so the caller's dict cannot change the spec later, and wrap the copy read-only.
         object.__setattr__(self, "dtypes", MappingProxyType(dict(self.dtypes)))
 
     def __reduce__(self) -> tuple[type[TableSpec], tuple[str, str, dict[str, str]]]:
-        # pickle and copy.deepcopy cannot handle a mappingproxy, so they rebuild the spec
-        # from a plain dict through the constructor, which makes it read-only again.
+        # pickle and deepcopy cannot copy a mappingproxy: rebuild the spec from a plain dict.
         return (type(self), (self.name, self.filename, dict(self.dtypes)))
 
     @property
@@ -132,8 +125,7 @@ class ParquetStore:
         """Write ``df`` as the parquet copy of ``spec``."""
         path = self.path_for(spec)
         path.parent.mkdir(parents=True, exist_ok=True)
-        # index=None: a default RangeIndex is stored as metadata only, and any other index
-        # is saved as columns, so loading gives back the same frame.
+        # index=None: a RangeIndex is stored as metadata, any other index as columns.
         df.to_parquet(path, index=None)
         n_rows, n_cols = df.shape
         return SavedTable(name=spec.name, path=path, n_rows=n_rows, n_cols=n_cols)
@@ -172,8 +164,7 @@ def _require_file(path: Path) -> None:
 
 
 def _require_columns(path: Path, columns: Iterable[str]) -> None:
-    # pandas silently ignores dtype keys for columns the file does not have, so check the
-    # header first. nrows=0 parses the header only, no data rows.
+    # pandas ignores dtype keys for absent columns, so read the header (nrows=0) and check it.
     try:
         header = set(pd.read_csv(path, nrows=0).columns)
     except ValueError as err:  # e.g. an empty file, or a file that is not UTF-8
@@ -185,16 +176,14 @@ def _require_columns(path: Path, columns: Iterable[str]) -> None:
 
 def _parse_csv(path: Path, spec: TableSpec, usecols: list[str] | None) -> pd.DataFrame:
     try:
-        # low_memory=False: infer each column's type from the whole file, not chunk by chunk.
-        # dict(...): pandas cannot use the read-only mapping view as the dtype argument.
+        # low_memory=False: types from the whole file; dict(): pandas rejects the read-only view.
         return pd.read_csv(path, dtype=dict(spec.dtypes), usecols=usecols, low_memory=False)
-    except (ValueError, OverflowError) as err:  # e.g. an empty id, or a value too big for the dtype
+    except (ValueError, OverflowError) as err:  # e.g. an empty id, or a value too big
         raise ValueError(f"{path.name}: cannot read {dict(spec.dtypes)}: {err}") from err
 
 
 def _require_rectangular(path: Path, df: pd.DataFrame) -> None:
-    # If every row has more fields than the header, pandas silently turns the extra leading
-    # fields into an index and shifts the values under the wrong column names.
+    # Rows longer than the header become an index and shift every value under the wrong column.
     if not df.index.equals(pd.RangeIndex(len(df))):
         raise ValueError(f"{path.name}: rows have more fields than the header")
 
