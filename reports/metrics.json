@@ -1,0 +1,102 @@
+{
+  "split": {
+    "spec": {
+      "valid_share": 0.15,
+      "test_share": 0.15,
+      "seed": 42,
+      "stratify": "TARGET",
+      "decision": "D-05"
+    },
+    "train": {
+      "n_rows": 215257,
+      "n_defaults": 17377,
+      "default_rate": 0.08072675917624049,
+      "share_of_rows": 0.6999977236586659
+    },
+    "valid": {
+      "n_rows": 46127,
+      "n_defaults": 3724,
+      "default_rate": 0.08073362672621241,
+      "share_of_rows": 0.15000113817066707
+    },
+    "test": {
+      "n_rows": 46127,
+      "n_defaults": 3724,
+      "default_rate": 0.08073362672621241,
+      "share_of_rows": 0.15000113817066707
+    }
+  },
+  "logreg_baseline": {
+    "config": {
+      "class_weight": null,
+      "with_ratios": true,
+      "C": 1.0,
+      "max_iter": 1000
+    },
+    "n_features": 304,
+    "n_missing_indicators": 61,
+    "n_iter": 89,
+    "valid": {
+      "roc_auc": 0.7480429712923106,
+      "gini": 0.49608594258462113,
+      "ks": 0.3657003361409206,
+      "pr_auc": 0.2342473148993675,
+      "brier": 0.06834832839234711,
+      "mean_pd": 0.08097961825224387,
+      "observed_default_rate": 0.08073362672621241,
+      "mean_pd_minus_observed": 0.00024599152603145547,
+      "n_rows": 46127,
+      "n_defaults": 3724
+    }
+  },
+  "logreg_no_ratios": {
+    "config": {
+      "class_weight": null,
+      "with_ratios": false,
+      "C": 1.0,
+      "max_iter": 1000
+    },
+    "n_features": 301,
+    "n_missing_indicators": 60,
+    "n_iter": 125,
+    "valid": {
+      "roc_auc": 0.7477580979478455,
+      "gini": 0.49551619589569107,
+      "ks": 0.36581449699323854,
+      "pr_auc": 0.23394051048128126,
+      "brier": 0.0683648025757958,
+      "mean_pd": 0.08098123423534687,
+      "observed_default_rate": 0.08073362672621241,
+      "mean_pd_minus_observed": 0.00024760750913445373,
+      "n_rows": 46127,
+      "n_defaults": 3724
+    },
+    "note": "D-04 check: the baseline without CREDIT_TO_INCOME and ANNUITY_TO_INCOME",
+    "gini_minus_baseline": -0.0005697466889300618
+  },
+  "logreg_balanced": {
+    "config": {
+      "class_weight": "balanced",
+      "with_ratios": true,
+      "C": 1.0,
+      "max_iter": 1000
+    },
+    "n_features": 304,
+    "n_missing_indicators": 61,
+    "n_iter": 211,
+    "valid": {
+      "roc_auc": 0.7481707096044038,
+      "gini": 0.4963414192088076,
+      "ks": 0.3670948501834971,
+      "pr_auc": 0.23273308543383603,
+      "brier": 0.20354277856394554,
+      "mean_pd": 0.42161784498687566,
+      "observed_default_rate": 0.08073362672621241,
+      "mean_pd_minus_observed": 0.34088421826066323,
+      "n_rows": 46127,
+      "n_defaults": 3724
+    },
+    "note": "comparison only: D-06 keeps class_weight=None; not used downstream",
+    "gini_minus_baseline": 0.000255476624186457
+  }
+}

@@ -33,7 +33,9 @@ You implement them, propose options, and explain your code. Never make a decisio
 - Every preprocessing step lives inside a scikit-learn Pipeline / ColumnTransformer (no fitting on full data, no leakage).
 - Metrics: ROC-AUC, Gini = 2·AUC − 1, KS, PR-AUC, Brier score. Every number comes from code
   (`reports/metrics.json`), never typed by hand.
-- `CODE_GENDER` is excluded from the features (fairness). Do not add other protected attributes.
+- Protected attributes are excluded from the features (fairness): every column in `PROTECTED_COLUMNS`
+  in `features.py`, now `CODE_GENDER` (D-03), `NAME_FAMILY_STATUS` and `CNT_FAM_MEMBERS` (D-08).
+  Do not add other protected attributes.
 - `DAYS_EMPLOYED = 365243` is a placeholder value, not a real one. Handle it as recorded in DECISIONS.md.
 - Check installed versions (`uv pip list`) before using version-sensitive APIs.
 

@@ -11,13 +11,17 @@ Everything here is stateless, so it is plain functions (CLAUDE.md). Each functio
 - ``plot_reliability_curve`` and ``plot_ks`` write a PNG and return its path. They draw on a
   bare matplotlib Figure, never pyplot, so no window or notebook output appears and no figure
   stays open.
+- ``metric_summary`` bundles all metrics for one set of predictions, and
+  ``update_metrics_json`` writes such results into reports/metrics.json.
 """
 
 from __future__ import annotations
 
+import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -26,6 +30,11 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from sklearn.calibration import calibration_curve
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score, roc_curve
+
+from credit_risk.data import PROJECT_ROOT
+
+# Every reported number is written here by code, never typed by hand (CLAUDE.md).
+METRICS_PATH = PROJECT_ROOT / "reports" / "metrics.json"
 
 # PD cutoffs for cutoff_table: 5% to 30% in steps of 5 points. A tuple of literals, so the default
 # cannot be changed in place and carries no float noise (np.arange gives 0.15000000000000002).
@@ -74,6 +83,52 @@ def brier(y_true: npt.ArrayLike, y_proba: npt.ArrayLike) -> float:
     labels, proba = _check_inputs(y_true, y_proba, both_classes=False)
     _check_probabilities(proba)
     return float(brier_score_loss(labels, proba))
+
+
+def metric_summary(y_true: npt.ArrayLike, pd_score: npt.ArrayLike) -> dict[str, float | int]:
+    """All reported metrics for one set of predicted PDs, as a JSON-ready dict.
+
+    Besides the ranking metrics and the Brier score, it compares the mean predicted PD with the
+    observed default rate: for a calibrated model the two are close (calibration in the large).
+    """
+    labels, proba = _check_inputs(y_true, pd_score, both_classes=True)
+    _check_probabilities(proba)
+    mean_pd = float(proba.mean())
+    observed = float(labels.mean())
+    return {
+        "roc_auc": roc_auc(labels, proba),
+        "gini": gini(labels, proba),
+        "ks": ks_statistic(labels, proba),
+        "pr_auc": pr_auc(labels, proba),
+        "brier": brier(labels, proba),
+        "mean_pd": mean_pd,
+        "observed_default_rate": observed,
+        "mean_pd_minus_observed": mean_pd - observed,
+        "n_rows": int(labels.size),
+        "n_defaults": int(labels.sum()),
+    }
+
+
+def update_metrics_json(
+    path: str | os.PathLike[str], updates: Mapping[str, Mapping[str, Any]]
+) -> Path:
+    """Write ``updates`` into the JSON file at ``path`` and return the path.
+
+    Each key of ``updates`` is a top-level section (e.g. ``"logreg_baseline"``) and replaces
+    that whole section; sections not named are kept, so stages can add their results one by
+    one. The file is created if it does not exist. NaN or inf raise ValueError instead of being
+    written, because they are not valid JSON.
+    """
+    output = Path(path)
+    existing: dict[str, Any] = (
+        json.loads(output.read_text(encoding="utf-8")) if output.exists() else {}
+    )
+    merged = {**existing, **{name: dict(section) for name, section in updates.items()}}
+    # Serialise before touching the file, so a NaN leaves the old file intact.
+    text = json.dumps(merged, indent=2, allow_nan=False) + "\n"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(text, encoding="utf-8")
+    return output
 
 
 def cutoff_table(

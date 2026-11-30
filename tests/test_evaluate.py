@@ -4,6 +4,7 @@ The figure tests run on the non-interactive Agg backend and check that a PNG fil
 not what it looks like.
 """
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
@@ -21,10 +22,12 @@ from credit_risk.evaluate import (
     cutoff_table,
     gini,
     ks_statistic,
+    metric_summary,
     plot_ks,
     plot_reliability_curve,
     pr_auc,
     roc_auc,
+    update_metrics_json,
 )
 
 # Non-interactive backend for the whole module, so no window can open, also on a desktop.
@@ -324,3 +327,54 @@ def test_plots_leave_no_pyplot_figure_open(tmp_path: Path, toy_pd: ToyData) -> N
     plot_ks(y, pd_score, tmp_path / "ks.png")
     # An open pyplot figure is what a notebook displays at the end of a cell.
     assert plt.get_fignums() == []
+
+
+# --- metric_summary and update_metrics_json ---
+
+
+def test_metric_summary_matches_the_single_metrics() -> None:
+    summary = metric_summary(MIXED_Y, MIXED_SCORES)
+    assert summary["roc_auc"] == roc_auc(MIXED_Y, MIXED_SCORES)
+    assert summary["gini"] == gini(MIXED_Y, MIXED_SCORES)
+    assert summary["ks"] == ks_statistic(MIXED_Y, MIXED_SCORES)
+    assert summary["pr_auc"] == pr_auc(MIXED_Y, MIXED_SCORES)
+    assert summary["brier"] == brier(MIXED_Y, MIXED_SCORES)
+
+
+def test_metric_summary_compares_mean_pd_with_the_default_rate() -> None:
+    # Mean PD = (0.9 + 0.8 + 0.7 + 0.1) / 4 = 0.625; 2 defaults of 4 -> observed rate 0.5.
+    summary = metric_summary(MIXED_Y, MIXED_SCORES)
+    assert summary["mean_pd"] == pytest.approx(0.625)
+    assert summary["observed_default_rate"] == 0.5
+    assert summary["mean_pd_minus_observed"] == pytest.approx(0.125)
+    assert (summary["n_rows"], summary["n_defaults"]) == (4, 2)
+    assert all(type(value) in (float, int) for value in summary.values())
+
+
+def test_metric_summary_rejects_probabilities_outside_0_1() -> None:
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        metric_summary([0, 1], [0.2, 1.5])
+
+
+def test_update_metrics_json_creates_the_file(tmp_path: Path) -> None:
+    path = tmp_path / "reports" / "metrics.json"
+    assert update_metrics_json(path, {"model_a": {"gini": 0.5}}) == path
+    assert json.loads(path.read_text(encoding="utf-8")) == {"model_a": {"gini": 0.5}}
+
+
+def test_update_metrics_json_keeps_other_sections_and_replaces_its_own(tmp_path: Path) -> None:
+    path = tmp_path / "metrics.json"
+    update_metrics_json(path, {"model_a": {"gini": 0.5, "ks": 0.4}, "model_b": {"gini": 0.3}})
+    update_metrics_json(path, {"model_a": {"gini": 0.6}})
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "model_a": {"gini": 0.6},  # the whole section is replaced, so "ks" is gone
+        "model_b": {"gini": 0.3},
+    }
+
+
+def test_update_metrics_json_rejects_nan_and_leaves_the_file_intact(tmp_path: Path) -> None:
+    path = tmp_path / "metrics.json"
+    update_metrics_json(path, {"model_a": {"gini": 0.5}})
+    with pytest.raises(ValueError):
+        update_metrics_json(path, {"model_b": {"gini": float("nan")}})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"model_a": {"gini": 0.5}}

@@ -20,6 +20,10 @@ import pandas as pd
 # uv installs the project in editable mode: the package is imported from inside the repo.
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+# The applicant id (unique per row of application_train) and the label (1 = default).
+ID_COLUMN = "SK_ID_CURR"
+TARGET_COLUMN = "TARGET"
+
 
 @dataclass(frozen=True)
 class DataPaths:
@@ -69,12 +73,12 @@ class TableSpec:
 APPLICATION_TRAIN = TableSpec(
     name="application_train",
     filename="application_train.csv",
-    dtypes={"SK_ID_CURR": "int32", "TARGET": "int8"},
+    dtypes={ID_COLUMN: "int32", TARGET_COLUMN: "int8"},
 )
 BUREAU = TableSpec(
     name="bureau",
     filename="bureau.csv",
-    dtypes={"SK_ID_CURR": "int32", "SK_ID_BUREAU": "int32"},
+    dtypes={ID_COLUMN: "int32", "SK_ID_BUREAU": "int32"},
 )
 RAW_TABLES: tuple[TableSpec, ...] = (APPLICATION_TRAIN, BUREAU)
 
