@@ -18,6 +18,12 @@ A paired bootstrap on the valid PDs then compares lightgbm with logreg_baseline 
 lightgbm_no_ratios ("comparisons" in metrics.json). Its intervals cover the sampling of the valid
 rows only, not the randomness of training.
 
+Stage 3 adds ``lightgbm_with_bureau``: the D-14 settings, split and D-11 roles, plus the four
+bureau features of Andrew's ``sql/bureau_features.sql`` and the flag has_bureau. Only train and
+valid applicants (and their bureau records) are joined, so no test row is read. It is skipped
+with a message while the SQL file is empty; its valid metrics and a paired bootstrap against
+the D-14 model go to metrics.json["lightgbm_with_bureau"].
+
 Only the train and valid parts are loaded; the test part is not touched before Stage 8.
 
 The model chosen in D-14 (``lightgbm``, uncalibrated per D-15) is saved with ``ModelStore`` to
@@ -26,17 +32,19 @@ metrics are reported.
 
 Usage: ``uv run python -m credit_risk.train`` (after ``python -m credit_risk.split``) writes
 the validation metrics to ``reports/metrics.json``, the figures to ``reports/figures/`` and
-the D-14 model to ``models/``.
+the D-14 model to ``models/``. ``--bureau-only`` runs just the Stage 3 experiment against the
+saved D-14 model and leaves every other section of metrics.json as it is.
 """
 
 from __future__ import annotations
 
+import argparse
 import importlib.metadata
 import json
 import platform
 import warnings
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal
@@ -52,8 +60,16 @@ from sklearn.frozen import FrozenEstimator
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
+from credit_risk.bureau import (
+    BUREAU_SQL_PATH,
+    HAS_BUREAU,
+    join_bureau_features,
+    read_bureau_sql,
+    run_bureau_sql,
+)
 from credit_risk.data import (
     APPLICATION_TRAIN,
+    BUREAU,
     ID_COLUMN,
     PROJECT_ROOT,
     TARGET_COLUMN,
@@ -75,6 +91,7 @@ from credit_risk.evaluate import (
     update_metrics_json,
 )
 from credit_risk.features import (
+    BureauOptions,
     build_preprocessor,
     build_tree_preprocessor,
     count_missing_indicators,
@@ -156,11 +173,13 @@ EXPERIMENTS: tuple[Experiment, ...] = (
 
 @dataclass(frozen=True)
 class LightGBMExperiment:
-    """One LightGBM variant: its name in metrics.json and whether it has the D-04 ratios."""
+    """One LightGBM variant: its name in metrics.json, whether it has the D-04 ratios, and how
+    the Stage 3 bureau features are treated (None: no bureau features)."""
 
     name: str
     with_ratios: bool = True
     note: str = ""
+    bureau: BureauOptions | None = None
 
 
 LIGHTGBM = LightGBMExperiment("lightgbm")
@@ -170,6 +189,19 @@ LIGHTGBM_NO_RATIOS = LightGBMExperiment(
     note="D-04 check: LightGBM without CREDIT_TO_INCOME and ANNUITY_TO_INCOME",
 )
 LIGHTGBM_EXPERIMENTS: tuple[LightGBMExperiment, ...] = (LIGHTGBM, LIGHTGBM_NO_RATIOS)
+# Pending decision (docs/queue.md): how missing and negative bureau values are treated. The
+# first run uses the values exactly as the SQL returns them: missing for applicants without
+# bureau records (has_bureau = 0 tells them apart), negative and missing debts kept. LightGBM
+# splits on NaN natively (D-13), so this needs no extra rule.
+BUREAU_AS_RETURNED = BureauOptions(no_history="nan", negative_debt="keep", missing_debt="nan")
+LIGHTGBM_WITH_BUREAU = LightGBMExperiment(
+    "lightgbm_with_bureau",
+    bureau=BUREAU_AS_RETURNED,
+    note=(
+        "Stage 3: D-14 settings, split and roles plus the sql/bureau_features.sql features and "
+        "has_bureau; bureau options provisional (pending decision)"
+    ),
+)
 
 # Paired bootstrap on valid: the model pairs (a, b), the metrics of a - b, and the resamples.
 COMPARISONS: tuple[tuple[str, str], ...] = (
@@ -354,7 +386,9 @@ def fit_lightgbm(
     """
     x_fit, y_fit = features_and_target(fit_rows)
     x_stop, y_stop = features_and_target(early_stopping_rows)
-    preprocess = build_tree_preprocessor(with_ratios=experiment.with_ratios).fit(x_fit)
+    preprocess = build_tree_preprocessor(
+        with_ratios=experiment.with_ratios, bureau=experiment.bureau
+    ).fit(x_fit)
     booster = lgb.LGBMClassifier(**LIGHTGBM_PARAMS)
     booster.fit(
         preprocess.transform(x_fit),
@@ -394,6 +428,8 @@ def lightgbm_result(
         "best_iteration": int(booster.best_iteration_),
         "valid": metric_summary(y_valid, predict_pd(model, x_valid)),
     }
+    if experiment.bureau is not None:
+        result["config"]["bureau"] = asdict(experiment.bureau)
     if experiment.note:
         result["note"] = experiment.note
     return result
@@ -517,10 +553,133 @@ def comparisons_entry(
     }
 
 
-def main() -> None:
-    """Fit the Stage 1 and Stage 2 models, write their validation metrics and the figures,
-    save the D-14 model; print aggregates only."""
+def rows_with_bureau(
+    application: pd.DataFrame, bureau: pd.DataFrame, sql: str, ids: Sequence[int]
+) -> pd.DataFrame:
+    """The application rows of ``ids`` with the bureau features joined (bureau.py).
+
+    Only those applicants' bureau records go into DuckDB, so the test part is never read.
+    """
+    wanted = set(ids)
+    rows = select_rows(application, wanted)
+    records = bureau.loc[bureau[ID_COLUMN].isin(wanted)]
+    return join_bureau_features(rows, run_bureau_sql(records, sql))
+
+
+def bureau_coverage(rows: pd.DataFrame, ids: Sequence[int]) -> dict[str, float | int]:
+    """How many of the applicants ``ids`` have bureau records, JSON-ready."""
+    flags = select_rows(rows, ids)[HAS_BUREAU]
+    return {"n_rows": int(len(flags)), "n_with_bureau": int(flags.sum()), "share_with_bureau": float(flags.mean())}
+
+
+def run_bureau_experiment(
+    paths: DataPaths,
+    application: pd.DataFrame,
+    split: DataSplit,
+    roles: TrainRoles,
+    reference_valid_pd: npt.ArrayLike,
+    *,
+    sql_path: Path = BUREAU_SQL_PATH,
+    experiment: LightGBMExperiment = LIGHTGBM_WITH_BUREAU,
+    n_resamples: int = BOOTSTRAP_RESAMPLES,
+) -> dict[str, Any] | None:
+    """Fit ``experiment`` on the D-11 fit rows with the bureau features, score valid, and
+    compare it with the D-14 model's valid PDs (``reference_valid_pd``, in valid-row order) by
+    paired bootstrap. Returns the metrics.json entry, or None (with a message) while the SQL
+    file is empty."""
+    sql = read_bureau_sql(sql_path)
+    if sql is None:
+        print(f"{experiment.name}: skipped, {sql_path.relative_to(PROJECT_ROOT)} has no query yet")
+        return None
+    bureau = ParquetStore(paths.processed_dir).load(BUREAU)
+    rows = rows_with_bureau(application, bureau, sql, (*split.train, *split.valid))
+    fit_rows, stop_rows = (select_rows(rows, roles.ids(role)) for role in ("fit", "early_stopping"))
+    valid_rows = select_rows(rows, split.valid)
+    model = fit_lightgbm(experiment, fit_rows, stop_rows)
+    result = lightgbm_result(experiment, model, valid_rows)
+    x_valid, y_valid = features_and_target(valid_rows)
+    result["gini_minus_lightgbm"] = float(result["valid"]["gini"] - gini(y_valid, reference_valid_pd))
+    result["bureau"] = {
+        "sql": str(sql_path.relative_to(PROJECT_ROOT).as_posix()),
+        "fit": bureau_coverage(rows, roles.ids("fit")),
+        "valid": bureau_coverage(rows, split.valid),
+    }
+    result["paired_bootstrap_vs_lightgbm"] = {
+        "a": experiment.name,
+        "b": LIGHTGBM.name,
+        "method": {
+            "rows": "split.valid",
+            "n_resamples": n_resamples,
+            "seed": SEED,
+            "stratified": True,
+            "interval": "95% percentile",
+            "difference": "metric(a) - metric(b)",
+            "covers": "sampling of the valid rows only, not the randomness of training",
+        },
+        "metrics": paired_bootstrap(
+            y_valid,
+            predict_pd(model, x_valid),
+            reference_valid_pd,
+            COMPARISON_METRICS,
+            n_resamples=n_resamples,
+            seed=SEED,
+            stratified=True,
+        ),
+    }
+    return result
+
+
+def _print_bureau(entry: Mapping[str, Any]) -> None:
+    m = entry["valid"]
+    print(
+        f"lightgbm_with_bureau valid: Gini {m['gini']:.4f}, KS {m['ks']:.4f}, PR-AUC {m['pr_auc']:.4f}, "
+        f"Brier {m['brier']:.5f}; {entry['n_features']} features, best iteration {entry['best_iteration']}"
+    )
+    print(
+        f"  bureau coverage: fit {entry['bureau']['fit']['share_with_bureau']:.1%}, "
+        f"valid {entry['bureau']['valid']['share_with_bureau']:.1%}"
+    )
+    print("  paired bootstrap vs lightgbm (a - b, 95% CI, share a - b > 0):")
+    for metric, c in entry["paired_bootstrap_vs_lightgbm"]["metrics"].items():
+        print(
+            f"    {metric:<7} {c['difference']:+.4f} [{c['ci_low']:+.4f}, {c['ci_high']:+.4f}]  "
+            f"{c['share_a_greater']:.3f}"
+        )
+
+
+def bureau_main(paths: DataPaths) -> None:
+    """Run only the Stage 3 experiment, against the saved D-14 model (D-16)."""
+    from credit_risk.explain import check_reported_model  # explain imports train
+
+    application = ParquetStore(paths.processed_dir).load(APPLICATION_TRAIN)
+    split = SplitStore(paths.processed_dir).load()
+    train_rows, valid_rows = train_and_valid_rows(application, split)
+    roles = split_train_roles(train_rows)
+    x_valid, y_valid = features_and_target(valid_rows)
+    reference = ModelStore(MODELS_DIR).load(LIGHTGBM.name)
+    metrics = json.loads(METRICS_PATH.read_text(encoding="utf-8"))
+    check_reported_model(reference, x_valid, y_valid, metrics)
+    entry = run_bureau_experiment(paths, application, split, roles, predict_pd(reference, x_valid))
+    if entry is not None:
+        update_metrics_json(METRICS_PATH, {LIGHTGBM_WITH_BUREAU.name: entry})
+        _print_bureau(entry)
+        print(f"metrics -> {METRICS_PATH.relative_to(PROJECT_ROOT)} ['{LIGHTGBM_WITH_BUREAU.name}']")
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Fit the Stage 1-3 models, write their validation metrics and the figures, save the D-14
+    model; print aggregates only. ``--bureau-only``: just the Stage 3 experiment."""
+    parser = argparse.ArgumentParser(prog="python -m credit_risk.train")
+    parser.add_argument(
+        "--bureau-only",
+        action="store_true",
+        help="run only lightgbm_with_bureau against the saved D-14 model",
+    )
+    args = parser.parse_args(argv)
     paths = DataPaths.default()
+    if args.bureau_only:
+        bureau_main(paths)
+        return
     application = ParquetStore(paths.processed_dir).load(APPLICATION_TRAIN)
     split = SplitStore(paths.processed_dir).load()
     train_rows, valid_rows = train_and_valid_rows(application, split)
@@ -556,9 +715,15 @@ def main() -> None:
     models: dict[str, Classifier] = {BASELINE.name: logreg[BASELINE.name], **lightgbm, **calibrated}
     valid_pd = {name: predict_pd(model, x_valid) for name, model in models.items()}
     comparisons = comparisons_entry(y_valid, valid_pd)
+    bureau_entry = run_bureau_experiment(paths, application, split, roles, valid_pd[LIGHTGBM.name])
     update_metrics_json(
         METRICS_PATH,
-        {"train_roles": train_roles_entry(roles, train_rows), **results, "comparisons": comparisons},
+        {
+            "train_roles": train_roles_entry(roles, train_rows),
+            **results,
+            "comparisons": comparisons,
+            **({LIGHTGBM_WITH_BUREAU.name: bureau_entry} if bureau_entry is not None else {}),
+        },
     )
     saved_model = ModelStore(MODELS_DIR).save(
         LIGHTGBM.name,
@@ -589,6 +754,8 @@ def main() -> None:
         ),
     )
     _print_report(roles, train_rows, results, comparisons, figures)
+    if bureau_entry is not None:
+        _print_bureau(bureau_entry)
     print(f"model   -> {saved_model.relative_to(PROJECT_ROOT)} (D-14, D-16)")
 
 

@@ -21,6 +21,7 @@ from credit_risk.evaluate import (
     _resample_rows,
     brier,
     cutoff_table,
+    cutoff_table_markdown,
     gini,
     ks_statistic,
     metric_summary,
@@ -514,3 +515,18 @@ def test_paired_bootstrap_rejects_bad_input(
     }
     with pytest.raises(ValueError, match=message):
         paired_bootstrap(**{**arguments, **kwargs})
+
+
+class TestCutoffTableMarkdown:
+    def test_percentages_and_nan_known_answer(self) -> None:
+        table = cutoff_table([0, 1, 0, 1], [0.2, 0.4, 0.6, 0.8], [0.1, 0.5])
+        lines = cutoff_table_markdown(table).splitlines()
+        assert lines[0].startswith("| PD cutoff | Approval rate |")
+        # 0.1: nobody approved, so the bad rate is n/a and every defaulter is caught.
+        assert lines[2] == "| 0.10 | 0.0% | n/a | 100.0% |"
+        # 0.5: 0.2 and 0.4 approved; one of them defaulted; one of two defaulters caught.
+        assert lines[3] == "| 0.50 | 50.0% | 50.0% | 50.0% |"
+
+    def test_other_frames_raise(self) -> None:
+        with pytest.raises(ValueError, match="cutoff_table"):
+            cutoff_table_markdown(pd.DataFrame({"cutoff": [0.1]}))

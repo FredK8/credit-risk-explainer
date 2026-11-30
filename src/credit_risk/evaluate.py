@@ -244,6 +244,24 @@ def cutoff_table(
     return pd.DataFrame(rows)
 
 
+def cutoff_table_markdown(table: pd.DataFrame) -> str:
+    """A ``cutoff_table`` result as a Markdown table: the cutoff with two decimals and every
+    share as a percentage with one decimal ("n/a" for the NaN bad rate when nobody is approved)."""
+    columns = ("cutoff", "approval_rate", "bad_rate_among_approved", "share_of_defaulters_caught")
+    missing = [column for column in columns if column not in table.columns]
+    if missing:
+        raise ValueError(f"not a cutoff_table result: missing columns {missing}")
+    lines = [
+        "| PD cutoff | Approval rate | Bad rate among approved | Share of defaulters caught |",
+        "| ---: | ---: | ---: | ---: |",
+    ]
+    for row in table.itertuples(index=False):
+        shares = (row.approval_rate, row.bad_rate_among_approved, row.share_of_defaulters_caught)
+        cells = [f"{row.cutoff:.2f}", *("n/a" if np.isnan(v) else f"{v:.1%}" for v in shares)]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
+
+
 def plot_reliability_curve(
     y_true: npt.ArrayLike,
     pd_score: npt.ArrayLike,

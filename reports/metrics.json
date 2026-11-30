@@ -455,36 +455,48 @@
       "EXT_SOURCE_3": {
         "kind": "numeric",
         "rho": -0.9858792241391371,
+        "top_decile_mean_shap": -0.5619101324399924,
+        "tail_reversal": false,
         "monotonic": true,
         "text": "higher -> lowers risk (rho = -0.99)"
       },
       "EXT_SOURCE_2": {
         "kind": "numeric",
         "rho": -0.9932102817010963,
+        "top_decile_mean_shap": -0.611782697535503,
+        "tail_reversal": false,
         "monotonic": true,
         "text": "higher -> lowers risk (rho = -0.99)"
       },
       "EXT_SOURCE_1": {
         "kind": "numeric",
         "rho": -0.9687791206244942,
+        "top_decile_mean_shap": -0.5355003544636393,
+        "tail_reversal": false,
         "monotonic": true,
         "text": "higher -> lowers risk (rho = -0.97)"
       },
       "AMT_GOODS_PRICE": {
         "kind": "numeric",
         "rho": -0.8211000543995665,
+        "top_decile_mean_shap": -0.30319135610647124,
+        "tail_reversal": false,
         "monotonic": true,
         "text": "higher -> lowers risk (rho = -0.82)"
       },
       "DAYS_EMPLOYED": {
         "kind": "numeric",
         "rho": 0.9690395372715254,
+        "top_decile_mean_shap": 0.19687757862405678,
+        "tail_reversal": false,
         "monotonic": true,
         "text": "higher -> raises risk (rho = +0.97) (negative days, higher = more recent)"
       },
       "AMT_CREDIT": {
         "kind": "numeric",
         "rho": 0.9121789628085106,
+        "top_decile_mean_shap": 0.14595618156039036,
+        "tail_reversal": false,
         "monotonic": true,
         "text": "higher -> raises risk (rho = +0.91)"
       },
@@ -515,14 +527,261 @@
       "AMT_ANNUITY": {
         "kind": "numeric",
         "rho": 0.7322803805808664,
-        "monotonic": true,
-        "text": "higher -> raises risk (rho = +0.73)"
+        "top_decile_mean_shap": -0.012017156166168122,
+        "tail_reversal": true,
+        "monotonic": false,
+        "text": "non-monotonic at the tail (rho = +0.73)"
       },
       "OWN_CAR_AGE": {
         "kind": "numeric",
         "rho": 0.7730299317932122,
+        "top_decile_mean_shap": 0.02003530882051924,
+        "tail_reversal": false,
         "monotonic": true,
         "text": "higher -> raises risk (rho = +0.77)"
+      }
+    },
+    "tail_checks": {
+      "rows": "split.valid",
+      "tail": "value at or above the 0.9 quantile of the feature",
+      "by": "EXT_SOURCE_2",
+      "DAYS_BIRTH": {
+        "deciles": [
+          {
+            "bin": 1,
+            "n_rows": 4615,
+            "value_min": -25201.0,
+            "value_max": -22179.0,
+            "mean_shap": -0.08970745833626415,
+            "share_negative_shap": 0.9217768147345612,
+            "default_rate": 0.05005417118093174
+          },
+          {
+            "bin": 2,
+            "n_rows": 4611,
+            "value_min": -22178.0,
+            "value_max": -20459.0,
+            "mean_shap": -0.07374476824746778,
+            "share_negative_shap": 0.9492517891997397,
+            "default_rate": 0.050965083495987856
+          },
+          {
+            "bin": 3,
+            "n_rows": 4613,
+            "value_min": -20458.0,
+            "value_max": -18874.0,
+            "mean_shap": -0.036956991033283065,
+            "share_negative_shap": 0.8224582701062215,
+            "default_rate": 0.06243225666594407
+          },
+          {
+            "bin": 4,
+            "n_rows": 4615,
+            "value_min": -18873.0,
+            "value_max": -17224.0,
+            "mean_shap": -0.005059560467667324,
+            "share_negative_shap": 0.6201516793066089,
+            "default_rate": 0.07605633802816901
+          },
+          {
+            "bin": 5,
+            "n_rows": 4610,
+            "value_min": -17223.0,
+            "value_max": -15762.0,
+            "mean_shap": 0.015213404405902043,
+            "share_negative_shap": 0.3876355748373102,
+            "default_rate": 0.07830802603036877
+          },
+          {
+            "bin": 6,
+            "n_rows": 4616,
+            "value_min": -15761.0,
+            "value_max": -14437.0,
+            "mean_shap": 0.06036451690025209,
+            "share_negative_shap": 0.004332755632582322,
+            "default_rate": 0.07820623916811092
+          },
+          {
+            "bin": 7,
+            "n_rows": 4609,
+            "value_min": -14436.0,
+            "value_max": -13147.0,
+            "mean_shap": 0.06816845124706543,
+            "share_negative_shap": 0.004122369277500542,
+            "default_rate": 0.08635278802343241
+          },
+          {
+            "bin": 8,
+            "n_rows": 4616,
+            "value_min": -13146.0,
+            "value_max": -11683.0,
+            "mean_shap": 0.06067064048973016,
+            "share_negative_shap": 0.0402946273830156,
+            "default_rate": 0.09943674176776429
+          },
+          {
+            "bin": 9,
+            "n_rows": 4609,
+            "value_min": -11682.0,
+            "value_max": -10285.0,
+            "mean_shap": 0.03234205847040329,
+            "share_negative_shap": 0.23822955087871556,
+            "default_rate": 0.10956823605988283
+          },
+          {
+            "bin": 10,
+            "n_rows": 4613,
+            "value_min": -10284.0,
+            "value_max": -7680.0,
+            "mean_shap": -0.13295407185413805,
+            "share_negative_shap": 0.9035334923043572,
+            "default_rate": 0.11597658790375028
+          }
+        ],
+        "tail_by_EXT_SOURCE_2_tercile": {
+          "T1 low": {
+            "n_rows": 2140,
+            "mean_shap": -0.14498557046576968
+          },
+          "T2": {
+            "n_rows": 1532,
+            "mean_shap": -0.12860559339400893
+          },
+          "T3 high": {
+            "n_rows": 928,
+            "mean_shap": -0.11312672351291132
+          },
+          "missing": {
+            "n_rows": 13,
+            "mean_shap": -0.0802033974452481
+          }
+        },
+        "tail_moved_to_decile_9_median": {
+          "n_rows": 4613,
+          "mean_log_odds_change": 0.21166476091345732,
+          "share_of_rows_pd_rises": 0.9429872100585303,
+          "mean_pd_before": 0.11848683485171278,
+          "mean_pd_after": 0.14290678285185324
+        }
+      },
+      "AMT_ANNUITY": {
+        "deciles": [
+          {
+            "bin": 1,
+            "n_rows": 4613,
+            "value_min": 2299.5,
+            "value_max": 10993.5,
+            "mean_shap": -0.08889464313540962,
+            "share_negative_shap": 0.9804899197918925,
+            "default_rate": 0.06655105137654455
+          },
+          {
+            "bin": 2,
+            "n_rows": 4617,
+            "value_min": 10998.0,
+            "value_max": 14670.0,
+            "mean_shap": -0.11092093404437672,
+            "share_negative_shap": 0.9991336365605371,
+            "default_rate": 0.0697422568767598
+          },
+          {
+            "bin": 3,
+            "n_rows": 4610,
+            "value_min": 14674.5,
+            "value_max": 18234.0,
+            "mean_shap": -0.055529617452925104,
+            "share_negative_shap": 0.9258134490238612,
+            "default_rate": 0.07960954446854664
+          },
+          {
+            "bin": 4,
+            "n_rows": 4666,
+            "value_min": 18238.5,
+            "value_max": 21888.0,
+            "mean_shap": -0.02579069606898777,
+            "share_negative_shap": 0.8555507929704244,
+            "default_rate": 0.08894127732533219
+          },
+          {
+            "bin": 5,
+            "n_rows": 4562,
+            "value_min": 21892.5,
+            "value_max": 24925.5,
+            "mean_shap": -0.021931940666875642,
+            "share_negative_shap": 0.8136782113108286,
+            "default_rate": 0.08285839544059623
+          },
+          {
+            "bin": 6,
+            "n_rows": 4614,
+            "value_min": 24930.0,
+            "value_max": 28062.0,
+            "mean_shap": 0.014528310027881753,
+            "share_negative_shap": 0.33506718682271347,
+            "default_rate": 0.08885999133073255
+          },
+          {
+            "bin": 7,
+            "n_rows": 4628,
+            "value_min": 28066.5,
+            "value_max": 31995.0,
+            "mean_shap": 0.08933779044041522,
+            "share_negative_shap": 0.004537597234226448,
+            "default_rate": 0.1060933448573898
+          },
+          {
+            "bin": 8,
+            "n_rows": 4599,
+            "value_min": 31999.5,
+            "value_max": 37516.5,
+            "mean_shap": 0.10630053916485191,
+            "share_negative_shap": 0.0023918243096325287,
+            "default_rate": 0.08936725375081539
+          },
+          {
+            "bin": 9,
+            "n_rows": 4602,
+            "value_min": 37534.5,
+            "value_max": 45625.5,
+            "mean_shap": 0.1209556428666707,
+            "share_negative_shap": 0.001738374619730552,
+            "default_rate": 0.07344632768361582
+          },
+          {
+            "bin": 10,
+            "n_rows": 4613,
+            "value_min": 45630.0,
+            "value_max": 230161.5,
+            "mean_shap": -0.012017156166168122,
+            "share_negative_shap": 0.40927812703230004,
+            "default_rate": 0.06178192065900715
+          }
+        ],
+        "tail_by_EXT_SOURCE_2_tercile": {
+          "T1 low": {
+            "n_rows": 1068,
+            "mean_shap": 0.004916944900027406
+          },
+          "T2": {
+            "n_rows": 1410,
+            "mean_shap": -3.4995124522387044e-05
+          },
+          "T3 high": {
+            "n_rows": 2130,
+            "mean_shap": -0.028544708150256358
+          },
+          "missing": {
+            "n_rows": 5,
+            "mean_shap": 0.032626587571960915
+          }
+        },
+        "tail_moved_to_decile_9_median": {
+          "n_rows": 4613,
+          "mean_log_odds_change": 0.11392758970571913,
+          "share_of_rows_pd_rises": 0.8280945154996748,
+          "mean_pd_before": 0.05886514125211635,
+          "mean_pd_after": 0.06396208267422869
+        }
       }
     },
     "credit_split": {
@@ -711,5 +970,108 @@
       }
     },
     "undescribed_features": []
+  },
+  "lightgbm_with_bureau": {
+    "config": {
+      "with_ratios": true,
+      "params": {
+        "objective": "binary",
+        "learning_rate": 0.05,
+        "n_estimators": 5000,
+        "num_leaves": 31,
+        "min_child_samples": 100,
+        "subsample": 0.8,
+        "subsample_freq": 1,
+        "colsample_bytree": 0.8,
+        "reg_lambda": 1.0,
+        "random_state": 42,
+        "deterministic": true,
+        "force_col_wise": true,
+        "verbose": -1
+      },
+      "early_stopping_rounds": 100,
+      "early_stopping_metric": "binary_logloss",
+      "categoricals": "native pandas category, MISSING for NaN (D-12, D-13)",
+      "numeric_missing": "native NaN, no imputation, no indicators (D-13)",
+      "bureau": {
+        "no_history": "nan",
+        "negative_debt": "keep",
+        "missing_debt": "nan"
+      }
+    },
+    "rows": {
+      "fit": "train_roles.fit",
+      "early_stopping": "train_roles.early_stopping",
+      "metrics": "split.valid"
+    },
+    "n_features": 125,
+    "n_categorical": 14,
+    "best_iteration": 403,
+    "valid": {
+      "roc_auc": 0.7558954166270129,
+      "gini": 0.5117908332540257,
+      "ks": 0.3745332336572157,
+      "pr_auc": 0.247010616572281,
+      "brier": 0.06775096725234785,
+      "mean_pd": 0.08005960721995763,
+      "observed_default_rate": 0.08073362672621241,
+      "mean_pd_minus_observed": -0.000674019506254786,
+      "n_rows": 46127,
+      "n_defaults": 3724
+    },
+    "note": "Stage 3: D-14 settings, split and roles plus the sql/bureau_features.sql features and has_bureau; bureau options provisional (pending decision)",
+    "gini_minus_lightgbm": 0.0034799966654162073,
+    "bureau": {
+      "sql": "sql/bureau_features.sql",
+      "fit": {
+        "n_rows": 172205,
+        "n_with_bureau": 147573,
+        "share_with_bureau": 0.8569611799889666
+      },
+      "valid": {
+        "n_rows": 46127,
+        "n_with_bureau": 39515,
+        "share_with_bureau": 0.8566566219350923
+      }
+    },
+    "paired_bootstrap_vs_lightgbm": {
+      "a": "lightgbm_with_bureau",
+      "b": "lightgbm",
+      "method": {
+        "rows": "split.valid",
+        "n_resamples": 2000,
+        "seed": 42,
+        "stratified": true,
+        "interval": "95% percentile",
+        "difference": "metric(a) - metric(b)",
+        "covers": "sampling of the valid rows only, not the randomness of training"
+      },
+      "metrics": {
+        "gini": {
+          "difference": 0.0034799966654162073,
+          "ci_low": -0.0012251972930292841,
+          "ci_high": 0.008266637017480063,
+          "share_a_greater": 0.9295
+        },
+        "ks": {
+          "difference": 0.0009258067056591712,
+          "ci_low": -0.0065169162989881565,
+          "ci_high": 0.008701729850701303,
+          "share_a_greater": 0.555
+        },
+        "pr_auc": {
+          "difference": 0.0011269173369214958,
+          "ci_low": -0.0030866320214298507,
+          "ci_high": 0.005352022358087792,
+          "share_a_greater": 0.7005
+        },
+        "brier": {
+          "difference": -9.305062275598297e-05,
+          "ci_low": -0.0002621070482942783,
+          "ci_high": 8.430205477585358e-05,
+          "share_a_greater": 0.1485
+        }
+      }
+    }
   }
 }
