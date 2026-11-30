@@ -193,3 +193,51 @@ Entries are added only after Andrew decides. Append each new entry at the end of
   - The SK_ID_CURR of the three applicants is published in metrics.json so the plots can be reproduced; an id alone reveals no feature values.
   - Limitation: a reader cannot see which value produced a contribution. The same rule applies to LLM answers shown in the README or the demo GIF.
 - Effect on metrics, if measured: none
+
+### D-18 · Affordability features: one factor in the explanation layer · 2026-11-30
+
+- Options considered: report the six loan-size and income features one by one; change the model's features (for example a credit-to-goods ratio instead of the raw pair) and retrain; keep the D-14 model and report the six as one AFFORDABILITY factor in explain_decision
+- Choice (Andrew): one AFFORDABILITY factor in explain_decision, made of AMT_CREDIT, AMT_GOODS_PRICE, AMT_ANNUITY, AMT_INCOME_TOTAL, CREDIT_TO_INCOME and ANNUITY_TO_INCOME; the members and their own SHAP values stay inside the factor; the model is unchanged
+- Why:
+  - AMT_CREDIT and AMT_GOODS_PRICE pull in opposite directions: on valid, the Spearman rho between their SHAP values is -0.56. Listed one by one, an analyst would read "the loan amount raises risk" and "the goods price lowers it" about what is one fact about the loan.
+  - Most of the six features' attribution cancels: their mean |SHAP| summed feature by feature is 0.425, while the mean |SHAP| of their summed contribution is 0.153, so about 64% cancels within the group.
+  - SHAP is additive, so the group's contribution is exactly the sum of its members, and the base value plus all factors still equals the model's log-odds.
+  - Retraining with new features would change the D-14 model, its metrics and every stage built on it, for a problem that sits in the explanation, not in the ranking.
+  - Limitation: the analyst sees one number for six inputs, and which member drove it is visible only inside the factor. The two ratios carry 14.6% of the group's mean |SHAP|, so the raw amounts dominate the group.
+- Effect on metrics, if measured: none on the model (the group is a sum of existing SHAP values; the sum and additivity are tested). On valid, group mean |SHAP| 0.153 vs 0.425 summed over the members.
+
+### D-19 · Bureau features: measured, not added to the model · 2026-11-30
+
+- Options considered: keep the D-14 model; switch to lightgbm_with_bureau (D-14 settings plus the four aggregates from sql/bureau_features.sql and has_bureau). For the experiment itself: the values as the SQL returns them, or recoded (no records as zeros; negative or missing total debt as zero or missing)
+- Choice (Andrew): keep the D-14 model; record the experiment with the values as the SQL returns them (no records: missing, with has_bureau = 0; negative total debt kept; total debt missing on all of an applicant's credits: missing)
+- Why:
+  - On valid the bureau model is ahead on every metric, but no paired bootstrap CI separates from zero (2,000 stratified resamples, seed 42): Gini +0.0035 [-0.0012, +0.0083], KS +0.0009 [-0.0065, +0.0087], PR-AUC +0.0011 [-0.0031, +0.0054], Brier -0.00009 [-0.00026, +0.00008].
+  - Switching would mean recomputing SHAP, docs/factors.md, the cutoff table and the eval sample for a gain the data cannot distinguish from zero, so the simpler model stays and the experiment is reported as a measured null result. The unchanged model also keeps D-15 (no calibration) valid, since that check was made on it.
+  - The values are kept as returned because each recoding merges groups with different default rates (train + valid, 261,384 applicants): negative total debt 1,103 applicants, 3.90%; zero debt 5.55%; debt missing on all credits 6.69%. Setting negative debt to zero or to missing would merge the lowest-risk group into one of the others. Applicants without records (37,448, 14.3%, default rate 10.22%) are kept apart by has_bureau.
+  - Bureau rows are filtered to train and valid ids before DuckDB, so test rows are never read.
+  - Limitation: four aggregates are a small part of what the bureau data holds (time windows, credit types and bureau_balance.csv were not tried), so this does not show that bureau data carries no signal. The bootstrap covers the sampling of valid rows, not training randomness.
+- Effect on metrics, if measured: lightgbm_with_bureau on valid: Gini 0.5118, KS 0.3745, PR-AUC 0.2470, Brier 0.06775, vs the D-14 model: Gini 0.5083, KS 0.3736, PR-AUC 0.2459, Brier 0.06784.
+
+### D-20 · Decision cutoff: approve when PD < 0.10 · 2026-11-30
+
+- Options considered: 0.08 (about the mean PD and the observed default rate); 0.10; a break-even cutoff PD < m / (m + LGD) from an assumed margin m and loss given default
+- Choice (Andrew): 0.10
+- Why:
+  - On valid (D-14 model), 0.10 approves 75.3% of applicants with a bad rate of 4.6% among the approved, against 8.07% overall, and rejects 57.6% of the defaulters. A 0.08 cutoff rejects more defaulters (66.5%) but approves 67.7%, turning away about one applicant in three for a bad rate of 4.0%.
+  - Break-even view: a good loan earns the margin m and a defaulted one loses LGD, so a loan pays off when (1 - PD) * m > PD * LGD, that is PD < m / (m + LGD). A 0.10 cutoff corresponds to m = LGD / 9, for example a 5% margin at a 45% LGD. The data has no prices and the project does not model LGD, so these numbers are assumptions, not estimates; a lender would set the cutoff from its own margin and LGD.
+  - The cutoff changes no model metric. It sets the decision returned by score_applicant and by the LLM, and the "near the cutoff" stratum of the eval sample.
+  - It was chosen on valid; the test part stays untouched (D-05).
+  - Limitation: one PD cutoff ignores loan size (EAD); a real policy would compare expected profit loan by loan.
+- Effect on metrics, if measured: none on the model. At 0.10 on valid: approval rate 75.3%, bad rate among approved 4.6%, share of defaulters rejected 57.6% (reports/cutoff_table.md).
+
+### D-21 · LLM run settings: gemini-3.6-flash, 3 attempts, valid applicants only · 2026-11-30
+
+- Options considered: gemini-3.8-flash, gemini-3.6-flash or a flash-lite model; 1, 3 or 5 attempts per answer; tools serving valid applicants only, train + valid, or all labelled data after Stage 8
+- Choice (Andrew): gemini-3.6-flash; MAX_ATTEMPTS = 3 (the first answer plus at most two repairs) and at most 6 tool calls per answer; the tools serve valid applicants only until Stage 8
+- Why:
+  - The eval needs about 60 answers (30 applicants, 2 prompt variants), so availability matters more than having the newest model: in the smoke test gemini-3.8-flash returned 503 "high demand", while gemini-3.6-flash completed function calling. Flash-lite models have higher limits but are weaker at strict JSON. Preview models are avoided because they are withdrawn.
+  - Repairs fix the format only (keys, types, decision, direction, pd in [0, 1]); a hallucinated factor is never a reason to retry, because the eval measures it. The eval reports the valid-JSON rate both at the first attempt and after repairs, so the retries hide nothing.
+  - Valid applicants were not used to fit the D-14 model, so the explanations are out of sample; the test part stays locked in code until Stage 8 (D-05).
+  - Temperature 0 and seed 42, as in CLAUDE.md. Only public Kaggle data is sent: on the free tier Google may use the content to improve its products, which would not be acceptable for real bank data.
+  - Limitation: Google recommends the default temperature of 1.0 for Gemini 3 models and warns that lower values can cause looping. If the eval shows repeats or loops, the temperature becomes a separate decision. Model availability on the free tier can change.
+- Effect on metrics, if measured: none yet. Smoke test on one valid applicant with gemini-3.6-flash: the first request completed its tool calls; a 400 error on the "tool" role for function responses was found and fixed.
