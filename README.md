@@ -171,7 +171,7 @@ uv run python -m credit_risk.train --bureau-only   # only the Stage 3 bureau exp
 uv run python -m credit_risk.explain     # SHAP on valid: reports/figures/shap_*.png, docs/factors.md, reports/metrics.json ["shap"]
 uv run python -m credit_risk.tools       # reports/cutoff_table.md: approval and bad rates at PD cutoffs on valid
 
-uv run python -m credit_risk.llm <SK_ID_CURR>   # gemini-3.6-flash, cutoff 0.10 (D-21, D-20); needs GEMINI_API_KEY in .env
+uv run python -m credit_risk.llm <SK_ID_CURR>   # gemini-3.6-flash, cutoff 0.10 (D-21, D-20); needs GEMINI_API_KEY in .env and a system prompt in prompts/system.md (not written yet)
 uv run python -m credit_risk.mcp_server  # MCP server over stdio; see docs/claude_desktop.md
 uv run python eval/run_eval.py --help    # faithfulness eval; every criterion is a required argument
 uv run python scripts/make_results_table.py --readme README.md   # refresh the Results section
@@ -228,7 +228,8 @@ committing it.
 - Made every modelling and product decision, D-01 to D-21, choosing among the options and
   changing the proposals where I disagreed.
 - Developed the hypotheses together with Claude: the affordability ratios (D-04), the bureau
-  experiment (D-19), the `AFFORDABILITY` grouping (D-18) and the prompt variant B for the eval.
+  experiment (D-19), the `AFFORDABILITY` grouping (D-18) and the prompt variant B for the eval
+  (to be pre-registered before the eval run).
 - Wrote the EDA notebook (`notebooks/01_eda.ipynb`).
 - Specified the bureau features (which aggregates to compute) and checked the results.
 - Chose and edited the wording of the DECISIONS.md entries and of the feature descriptions
