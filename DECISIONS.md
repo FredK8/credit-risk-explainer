@@ -241,3 +241,15 @@ Entries are added only after Andrew decides. Append each new entry at the end of
   - Temperature 0 and seed 42, as in CLAUDE.md. Only public Kaggle data is sent: on the free tier Google may use the content to improve its products, which would not be acceptable for real bank data.
   - Limitation: Google recommends the default temperature of 1.0 for Gemini 3 models and warns that lower values can cause looping. If the eval shows repeats or loops, the temperature becomes a separate decision. Model availability on the free tier can change.
 - Effect on metrics, if measured: none yet. Smoke test on one valid applicant with gemini-3.6-flash: the first request completed its tool calls; a 400 error on the "tool" role for function responses was found and fixed.
+
+### D-22 · Final evaluation on the test part: once, reported as is · 2026-11-30
+
+- Options considered: evaluate on test now, with the model frozen; wait until the eval of the LLM explanations has run; report valid numbers only
+- Choice (Andrew): evaluate now, once; the result is reported whatever it is, and nothing in the model changes after it
+- Why:
+  - Every choice that changes the PDs is made: the model and its features (D-14, D-19), no calibration (D-15) and the cutoff (D-20). The eval of the explanations does not change the model, so waiting adds nothing.
+  - Valid was used to choose the model, the calibration, the ratios, the bureau experiment and the cutoff, so its numbers are optimistic. Test has been untouched since D-05 and gives the unbiased estimate.
+  - Reported on test: ROC-AUC, Gini, KS, PR-AUC and Brier, each with a 95% bootstrap interval (2,000 stratified resamples, seed 42); mean PD against the observed default rate; the 0.10 cutoff row (approval rate, bad rate among approved, share of defaulters rejected); and the paired difference against the logistic-regression baseline, refitted on train as in Stage 1 after its valid metrics are checked against metrics.json.
+  - If test differs from valid by more than the intervals allow, the difference is reported and discussed in the README; it is not fixed by changing the model or the cutoff.
+  - Limitation: one random split of one period, so this is not an out-of-time test (README, Limitations).
+- Effect on metrics, if measured: filled in from reports/metrics.json["test_final"] after the run.
