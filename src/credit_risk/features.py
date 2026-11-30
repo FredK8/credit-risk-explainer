@@ -18,7 +18,8 @@ Decisions applied (DECISIONS.md):
 - D-12, D-13 (LightGBM): native categories with "MISSING" for NaN; native NaN for numerics.
 
 ``ENGINEERED_DESCRIPTIONS`` and ``DESCRIPTION_NOTES`` give the explanations (explain.py) a
-description for every column created or changed here.
+description for every column created or changed here; ``DESCRIPTION_OVERRIDES`` replaces
+Kaggle descriptions that would mislead an analyst.
 
 Everything that learns from data (medians, means and scales, categories) sits inside the
 Pipeline, so it is fitted on whatever the Pipeline is fitted on, never on valid or test.
@@ -31,6 +32,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import Literal, get_args
 
 import numpy as np
 import pandas as pd
@@ -41,6 +43,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.utils.validation import check_is_fitted
 
+from credit_risk.bureau import BUREAU_FEATURES, HAS_BUREAU, TOTAL_DEBT
 from credit_risk.data import ID_COLUMN, TARGET_COLUMN
 
 # Not features: the applicant id and the label. Dropped defensively, so that neither can leak
@@ -90,6 +93,47 @@ ENGINEERED_DESCRIPTIONS: Mapping[str, str] = MappingProxyType(
 DESCRIPTION_NOTES: Mapping[str, str] = MappingProxyType(
     {DAYS_EMPLOYED: "missing for pensioners and unemployed (D-02)"}
 )
+# Texts that replace the Kaggle description of a raw column (texts by Andrew). Kaggle calls all
+# three external scores "Normalized score from external data source", which hides that they are
+# different scores and that Home Credit does not say who computes them.
+DESCRIPTION_OVERRIDES: Mapping[str, str] = MappingProxyType(
+    {
+        f"EXT_SOURCE_{n}": f"External score {n} (normalized; source not disclosed by Home Credit)"
+        for n in (1, 2, 3)
+    }
+)
+
+
+NoHistory = Literal["nan", "zero"]
+NegativeDebt = Literal["keep", "nan", "zero"]
+MissingDebt = Literal["nan", "zero"]
+
+
+@dataclass(frozen=True)
+class BureauOptions:
+    """How the bureau features are treated before LightGBM (Stage 3; pending decision).
+
+    - ``no_history``: the four features of applicants without bureau records (has_bureau = 0):
+      "nan" leaves them missing, "zero" sets them to 0 (no credits, no overdue, no debt).
+    - ``negative_debt``: BUREAU_TOTAL_DEBT below 0: "keep", "nan" or "zero".
+    - ``missing_debt``: BUREAU_TOTAL_DEBT missing for an applicant who has bureau records
+      (every credit's debt was missing): "nan" or "zero".
+
+    No defaults: each choice changes the model, so it is always written out.
+    """
+
+    no_history: NoHistory
+    negative_debt: NegativeDebt
+    missing_debt: MissingDebt
+
+    def __post_init__(self) -> None:
+        for name, kind in (
+            ("no_history", NoHistory),
+            ("negative_debt", NegativeDebt),
+            ("missing_debt", MissingDebt),
+        ):
+            if getattr(self, name) not in get_args(kind):
+                raise ValueError(f"{name} must be one of {get_args(kind)}, got {getattr(self, name)!r}")
 
 
 class DropColumns(TransformerMixin, BaseEstimator):
@@ -160,6 +204,43 @@ class AddRatios(TransformerMixin, BaseEstimator):
 
     def _inputs(self) -> tuple[str, ...]:
         return tuple(column for r in self.ratios for column in (r.numerator, r.denominator))
+
+
+class CleanBureau(TransformerMixin, BaseEstimator):
+    """Apply BureauOptions to the joined bureau columns (see bureau.join_bureau_features).
+
+    Row by row, nothing is learned in fit. Order: negative debts first, then debts the SQL
+    returned as missing for applicants with records (a negative debt set to NaN stays NaN),
+    then the features of applicants without records.
+    """
+
+    def __init__(self, *, no_history: str, negative_debt: str, missing_debt: str) -> None:
+        self.no_history = no_history
+        self.negative_debt = negative_debt
+        self.missing_debt = missing_debt
+
+    def fit(self, X: pd.DataFrame, y: object = None) -> CleanBureau:
+        BureauOptions(self.no_history, self.negative_debt, self.missing_debt)  # type: ignore[arg-type]
+        _remember_input(self, X, required=(*BUREAU_FEATURES, HAS_BUREAU))
+        return self
+
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
+        check_is_fitted(self, "n_features_in_")
+        _require_frame(self, X, required=(*BUREAU_FEATURES, HAS_BUREAU))
+        no_history = X[HAS_BUREAU] == 0
+        debt = X[TOTAL_DEBT].astype(float)
+        # Missing as the SQL returned it, so a negative debt set to NaN below stays NaN.
+        missing_with_records = debt.isna() & ~no_history
+        if self.negative_debt != "keep":
+            debt = debt.mask(debt < 0, np.nan if self.negative_debt == "nan" else 0.0)
+        if self.missing_debt == "zero":
+            debt = debt.mask(missing_with_records, 0.0)
+        cleaned = X.assign(**{TOTAL_DEBT: debt})
+        if self.no_history == "zero":
+            cleaned = cleaned.assign(
+                **{column: cleaned[column].astype(float).mask(no_history, 0.0) for column in BUREAU_FEATURES}
+            )
+        return cleaned
 
 
 class AsCategory(TransformerMixin, BaseEstimator):
@@ -255,13 +336,28 @@ def build_preprocessor(*, with_ratios: bool = True) -> Pipeline:
     return Pipeline([*_feature_steps(with_ratios), ("encode", build_column_transformer())])
 
 
-def build_tree_preprocessor(*, with_ratios: bool = True) -> Pipeline:
+def build_tree_preprocessor(
+    *, with_ratios: bool = True, bureau: BureauOptions | None = None
+) -> Pipeline:
     """Preprocessing for LightGBM (D-12, D-13): the same feature steps, then native categories.
 
     No imputation, no indicators and no scaling: trees split on NaN directly and do not care
     about scale. Column names stay the raw names, so they are valid LightGBM feature names.
+    With ``bureau``, the joined bureau columns are cleaned by CleanBureau first (Stage 3).
     """
-    return Pipeline([*_feature_steps(with_ratios), ("categories", AsCategory())])
+    steps = _feature_steps(with_ratios)
+    if bureau is not None:
+        steps.append(
+            (
+                "bureau",
+                CleanBureau(
+                    no_history=bureau.no_history,
+                    negative_debt=bureau.negative_debt,
+                    missing_debt=bureau.missing_debt,
+                ),
+            )
+        )
+    return Pipeline([*steps, ("categories", AsCategory())])
 
 
 def _feature_steps(with_ratios: bool) -> list[tuple[str, BaseEstimator]]:

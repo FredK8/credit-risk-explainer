@@ -57,6 +57,7 @@ from credit_risk.features import (
     AFFORDABILITY_RATIOS,
     DAYS_EMPLOYED,
     DESCRIPTION_NOTES,
+    DESCRIPTION_OVERRIDES,
     ENGINEERED_DESCRIPTIONS,
     PLACEHOLDER_FLAG,
 )
@@ -80,6 +81,10 @@ ADDITIVITY_TOLERANCE = 1e-6
 # factors.md direction of a numeric feature: Spearman rho between its value and its SHAP value
 # on valid; below this |rho| the feature is called non-monotonic (Andrew, Stage 4).
 MONOTONIC_RHO = 0.3
+# factors.md direction of a numeric feature with |rho| >= MONOTONIC_RHO: if the mean SHAP of the
+# rows at or above this quantile of the feature has the opposite sign to rho, the top values
+# reverse the trend and the feature is called "non-monotonic at the tail" (Andrew, Stage 4).
+TAIL_QUANTILE = 0.9
 # A category takes part in a categorical feature's direction only with this many valid rows
 # (as LightGBM's min_data_per_group), so a rare category cannot be the headline.
 MIN_CATEGORY_ROWS = 100
@@ -124,6 +129,11 @@ AFFORDABILITY_GROUP: tuple[str, ...] = (
 )
 # Two raw amounts the trees can combine into "share of the goods price that is financed".
 CREDIT_GOODS_PAIR: tuple[str, ...] = ("AMT_CREDIT", "AMT_GOODS_PRICE")
+# Stage 4 check: features whose top values the beeswarm shows at negative SHAP although their
+# rho is positive, and the feature whose terciles split that tail (metrics.json "tail_checks").
+TAIL_CHECK_FEATURES: tuple[str, ...] = ("DAYS_BIRTH", "AMT_ANNUITY")
+TAIL_CHECK_BY = "EXT_SOURCE_2"
+TERCILE_LABELS: tuple[str, ...] = ("T1 low", "T2", "T3 high")
 
 
 class AdditivityError(ValueError):
@@ -132,13 +142,57 @@ class AdditivityError(ValueError):
 
 @dataclass(frozen=True)
 class Factor:
-    """One reason behind a PD: a feature, its value and its SHAP value in log-odds."""
+    """One reason behind a PD: a feature, its value and its SHAP value in log-odds.
+
+    A group factor (see FeatureGroup) has the group code as ``feature``, no single ``value``,
+    the sum of its members' SHAP values as ``shap_value`` and the members as their own factors.
+    """
 
     feature: str
     name: str
     value: FeatureValue
     shap_value: float
     direction: Direction
+    members: tuple[Factor, ...] = ()
+
+
+@dataclass(frozen=True)
+class FeatureGroup:
+    """Features reported as one factor: their SHAP values are summed before the factors are
+    ranked, and each member keeps its own SHAP value inside the group factor.
+
+    Summing is exact for SHAP: the values are additive, so a group's sum is the joint
+    contribution of its members and the total over all features does not change.
+    """
+
+    code: str
+    name: str
+    members: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not self.members:
+            raise ValueError(f"group {self.code} has no members")
+        if len(set(self.members)) != len(self.members):
+            raise ValueError(f"group {self.code} lists a member twice")
+        if self.code in self.members:
+            raise ValueError(f"group code {self.code} is also one of its members")
+
+
+# Andrew's choice (option (в), Stage 5): the six amounts and ratios move together (D-04, D-14:
+# AMT_CREDIT and AMT_GOODS_PRICE often push in opposite directions), so an analyst gets one
+# affordability factor instead of several partly cancelling ones.
+AFFORDABILITY = FeatureGroup(
+    code="AFFORDABILITY",
+    name="Affordability: loan size relative to income and goods price",
+    members=(
+        "AMT_CREDIT",
+        "AMT_GOODS_PRICE",
+        "AMT_ANNUITY",
+        "AMT_INCOME_TOTAL",
+        "CREDIT_TO_INCOME",
+        "ANNUITY_TO_INCOME",
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -173,9 +227,11 @@ class FeatureNames:
         path: Path,
         engineered: Mapping[str, str] = ENGINEERED_DESCRIPTIONS,
         notes: Mapping[str, str] = DESCRIPTION_NOTES,
+        overrides: Mapping[str, str] = DESCRIPTION_OVERRIDES,
     ) -> FeatureNames:
-        """Kaggle descriptions of the application columns, with ``notes`` appended to the
-        columns the pipeline changes, plus the ``engineered`` columns' descriptions."""
+        """Kaggle descriptions of the application columns, with ``overrides`` replacing the
+        Kaggle text of some columns, ``notes`` appended to the columns the pipeline changes,
+        plus the ``engineered`` columns' descriptions."""
         table = pd.read_csv(path, usecols=["Table", "Row", "Description"])
         rows = table.loc[table["Table"] == DESCRIPTIONS_TABLE]
         codes = rows["Row"].astype(str).str.strip()
@@ -185,6 +241,7 @@ class FeatureNames:
         kaggle = {
             code: " ".join(str(text).split()) for code, text in zip(codes, rows["Description"])
         }
+        kaggle.update(overrides)
         for code, note in notes.items():
             if code in kaggle:
                 kaggle[code] = f"{kaggle[code]}; {note}"
@@ -265,9 +322,14 @@ class ShapExplainer:
         return values, base_value
 
     def explain_applicant(
-        self, sk_id: int, applicants: pd.DataFrame, top_k: int = TOP_FACTORS
+        self,
+        sk_id: int,
+        applicants: pd.DataFrame,
+        top_k: int = TOP_FACTORS,
+        groups: Sequence[FeatureGroup] = (),
     ) -> ApplicantExplanation:
-        """The PD of applicant ``sk_id`` and its ``top_k`` factors by |SHAP|.
+        """The PD of applicant ``sk_id`` and its ``top_k`` factors by |SHAP|, each of the
+        ``groups`` counted as one factor.
 
         ``applicants`` holds raw application columns with SK_ID_CURR as the index, as
         ``train.features_and_target`` returns them.
@@ -285,7 +347,7 @@ class ShapExplainer:
             pd=applicant_pd,
             log_odds=float(logit(np.array([applicant_pd]))[0]),
             base_value=base_value,
-            factors=top_factors(values.iloc[0], inputs.iloc[0], self._names, top_k),
+            factors=top_factors(values.iloc[0], inputs.iloc[0], self._names, top_k, groups),
         )
 
 
@@ -301,6 +363,37 @@ def expit(log_odds: npt.ArrayLike) -> npt.NDArray[np.float64]:
     x = np.asarray(log_odds, dtype=float)
     result: npt.NDArray[np.float64] = 1.0 / (1.0 + np.exp(-x))
     return result
+
+
+def require_aligned(
+    shap_part: pd.DataFrame | pd.Series, input_part: pd.DataFrame | pd.Series
+) -> None:
+    """Raise ValueError unless SHAP values and the feature values they explain line up.
+
+    The plots hand shap bare arrays, so a frame in another row order would colour each point
+    with another applicant's value without any error. Checked:
+
+    - frames (applicants x features): the same SK_ID_CURR index in the same order and the same
+      columns in the same order;
+    - one applicant's row (a Series over features): the same features in the same order and the
+      same name, i.e. the same SK_ID_CURR when the row was taken with ``.loc`` or ``.iloc``;
+    - one feature over applicants (a Series over SK_ID_CURR): the same ids in the same order and
+      the same name, i.e. the same feature.
+    """
+    if type(shap_part) is not type(input_part):
+        raise ValueError(
+            f"SHAP values are a {type(shap_part).__name__}, feature values a "
+            f"{type(input_part).__name__}"
+        )
+    if not shap_part.index.equals(input_part.index):
+        raise ValueError("SHAP values and feature values have different index labels or order")
+    if isinstance(shap_part, pd.DataFrame):
+        if list(shap_part.columns) != list(input_part.columns):
+            raise ValueError("SHAP values and feature values have different columns or order")
+    elif shap_part.name != input_part.name:
+        raise ValueError(
+            f"SHAP values are for {shap_part.name}, feature values for {input_part.name}"
+        )
 
 
 def additivity_error(
@@ -350,29 +443,84 @@ def feature_value(value: object) -> FeatureValue:
     return float(value)  # type: ignore[arg-type]
 
 
-def top_factors(
-    shap_row: pd.Series, input_row: pd.Series, names: FeatureNames, top_k: int = TOP_FACTORS
-) -> tuple[Factor, ...]:
-    """The ``top_k`` features of one applicant with the largest |SHAP|, largest first.
+def group_shap(shap_row: pd.Series, groups: Sequence[FeatureGroup]) -> pd.Series:
+    """One applicant's SHAP values with the members of each group replaced by one entry, named
+    by the group code, that holds their sum. The total does not change, so the base value plus
+    the grouped values still equals the log-odds.
 
-    A feature with a SHAP value of exactly 0 did not move the PD, so it is never a factor;
-    fewer than ``top_k`` factors come back only if fewer features have a non-zero SHAP value.
-    Ties in |SHAP| are broken by feature code, so the order is reproducible.
+    Members the model does not have are skipped, and a group none of whose members is in the
+    model is left out. Groups may not share members or use a feature's name as their code.
+    """
+    _check_groups(groups, shap_row.index)
+    grouped = shap_row.copy()
+    for group in groups:
+        present = [member for member in group.members if member in shap_row.index]
+        if present:
+            total = float(shap_row[present].sum())
+            grouped = grouped.drop(present)
+            grouped[group.code] = total
+    return grouped
+
+
+def _check_groups(groups: Sequence[FeatureGroup], features: pd.Index) -> None:
+    seen: set[str] = set()
+    for group in groups:
+        if group.code in features:
+            raise ValueError(f"group code {group.code} is also a feature")
+        shared = seen & set(group.members)
+        if shared:
+            raise ValueError(f"features {sorted(shared)} are in more than one group")
+        seen |= set(group.members)
+
+
+def top_factors(
+    shap_row: pd.Series,
+    input_row: pd.Series,
+    names: FeatureNames,
+    top_k: int = TOP_FACTORS,
+    groups: Sequence[FeatureGroup] = (),
+) -> tuple[Factor, ...]:
+    """The ``top_k`` features of one applicant with the largest |SHAP|, largest first; each of
+    the ``groups`` competes as one feature with the sum of its members' SHAP values.
+
+    A feature with a SHAP value of exactly 0 did not move the PD, so it is never a factor (nor
+    a member inside a group factor); fewer than ``top_k`` factors come back only if fewer
+    features have a non-zero SHAP value. Ties in |SHAP| are broken by feature code, so the order
+    is reproducible.
     """
     if top_k < 1:
         raise ValueError(f"top_k must be at least 1, got {top_k}")
-    nonzero = {str(f): float(v) for f, v in shap_row.items() if v != 0 and not np.isnan(v)}
+    require_aligned(shap_row, input_row)
+    grouped = group_shap(shap_row, groups)
+    by_code = {group.code: group for group in groups}
+    nonzero = {str(f): float(v) for f, v in grouped.items() if v != 0 and not np.isnan(v)}
     chosen = sorted(nonzero, key=lambda f: (-abs(nonzero[f]), f))[:top_k]
-    return tuple(
-        Factor(
-            feature=feature,
-            name=names.name(feature),
-            value=feature_value(input_row[feature]),
-            shap_value=nonzero[feature],
-            direction=direction_of(nonzero[feature]),
+    factors = []
+    for feature in chosen:
+        group = by_code.get(feature)
+        if group is None:
+            factors.append(
+                Factor(
+                    feature=feature,
+                    name=names.name(feature),
+                    value=feature_value(input_row[feature]),
+                    shap_value=nonzero[feature],
+                    direction=direction_of(nonzero[feature]),
+                )
+            )
+            continue
+        present = [member for member in group.members if member in shap_row.index]
+        factors.append(
+            Factor(
+                feature=group.code,
+                name=group.name,
+                value=None,
+                shap_value=nonzero[feature],
+                direction=direction_of(nonzero[feature]),
+                members=top_factors(shap_row[present], input_row[present], names, len(present)),
+            )
         )
-        for feature in chosen
-    )
+    return tuple(factors)
 
 
 def global_importance(values: pd.DataFrame) -> pd.Series:
@@ -388,30 +536,48 @@ def describe_direction(
     shap_values: pd.Series,
     *,
     monotonic_rho: float = MONOTONIC_RHO,
+    tail_quantile: float = TAIL_QUANTILE,
     min_category_rows: int = MIN_CATEGORY_ROWS,
 ) -> dict[str, Any]:
     """How a feature's SHAP value moves with its value, JSON-ready, with a ``text`` for factors.md.
 
     - Numeric: Spearman rho between value and SHAP on the rows where the value is present.
       |rho| >= ``monotonic_rho`` gives "higher -> raises/lowers risk", below it
-      "non-monotonic". DAYS_* columns get a note, because their values are negative days
-      before the application, so a higher value is a more recent date.
+      "non-monotonic". A trend whose top values turn back, i.e. the rows at or above the
+      ``tail_quantile`` of the feature have a mean SHAP of the opposite sign to rho, is
+      "non-monotonic at the tail": rho is dominated by the bulk of the rows, so "higher ->"
+      would be wrong exactly for the applicants with the highest values. DAYS_* columns get a
+      note, because their values are negative days before the application, so a higher value
+      is a more recent date.
     - Categorical: the categories with the highest and the lowest mean SHAP among those with
       at least ``min_category_rows`` rows.
     """
+    require_aligned(shap_values, values)
     if isinstance(values.dtype, pd.CategoricalDtype):
         return _categorical_direction(values, shap_values, min_category_rows)
     present = values.notna()
-    rho = float(values[present].corr(shap_values[present], method="spearman"))
+    x, shap_present = values[present], shap_values[present]
+    rho = float(x.corr(shap_present, method="spearman"))
     if np.isnan(rho):
         return {"kind": "numeric", "rho": None, "text": "no variation on these rows"}
-    if abs(rho) >= monotonic_rho:
-        text = f"higher -> {RAISES_RISK if rho > 0 else LOWERS_RISK} (rho = {rho:+.2f})"
-    else:
+    tail_mean = float(shap_present[x >= x.quantile(tail_quantile)].mean())
+    tail_reversal = abs(rho) >= monotonic_rho and np.sign(tail_mean) == -np.sign(rho)
+    if abs(rho) < monotonic_rho:
         text = f"non-monotonic (rho = {rho:+.2f})"
+    elif tail_reversal:
+        text = f"non-monotonic at the tail (rho = {rho:+.2f})"
+    else:
+        text = f"higher -> {RAISES_RISK if rho > 0 else LOWERS_RISK} (rho = {rho:+.2f})"
     if feature.startswith("DAYS_"):
         text += " (negative days, higher = more recent)"
-    return {"kind": "numeric", "rho": rho, "monotonic": abs(rho) >= monotonic_rho, "text": text}
+    return {
+        "kind": "numeric",
+        "rho": rho,
+        "top_decile_mean_shap": tail_mean,
+        "tail_reversal": bool(tail_reversal),
+        "monotonic": abs(rho) >= monotonic_rho and not tail_reversal,
+        "text": text,
+    }
 
 
 def _categorical_direction(
@@ -477,6 +643,125 @@ def shap_rho(values: pd.DataFrame, pair: Sequence[str]) -> float | None:
     return float(values[first].corr(values[second], method="spearman"))
 
 
+def decile_profile(
+    values: pd.Series,
+    shap_values: pd.Series,
+    labels: pd.Series | None = None,
+    *,
+    n_bins: int = 10,
+) -> list[dict[str, float | int]]:
+    """Row count, value range and mean SHAP per quantile bin of a numeric feature, lowest values
+    first, JSON-ready; with ``labels`` (0/1, same index) also the observed default rate.
+
+    Missing values are left out. Repeated values can merge bins (``pd.qcut`` with
+    ``duplicates="drop"``), so there can be fewer than ``n_bins``.
+    """
+    require_aligned(shap_values, values)
+    if labels is not None and not labels.index.equals(values.index):
+        raise ValueError("labels and feature values have different index labels or order")
+    present = values.notna()
+    frame = pd.DataFrame(
+        {
+            "bin": pd.qcut(values[present], n_bins, labels=False, duplicates="drop") + 1,
+            "value": values[present],
+            "shap": shap_values[present],
+        }
+    )
+    if labels is not None:
+        frame["label"] = labels[present]
+    profile = []
+    for number, rows in frame.groupby("bin", sort=True):
+        entry: dict[str, float | int] = {
+            "bin": int(number),
+            "n_rows": int(len(rows)),
+            "value_min": float(rows["value"].min()),
+            "value_max": float(rows["value"].max()),
+            "mean_shap": float(rows["shap"].mean()),
+            "share_negative_shap": float((rows["shap"] < 0).mean()),
+        }
+        if labels is not None:
+            entry["default_rate"] = float(rows["label"].mean())
+        profile.append(entry)
+    return profile
+
+
+def tail_by_tercile(
+    values: pd.Series,
+    shap_values: pd.Series,
+    by: pd.Series,
+    *,
+    tail_quantile: float = TAIL_QUANTILE,
+) -> dict[str, dict[str, float | int]]:
+    """Mean SHAP of a feature on its tail rows (value at or above ``tail_quantile``), split by
+    the terciles of another feature ``by``, JSON-ready.
+
+    The terciles are cut on all rows, not on the tail only, so "T1 low" means a low value of
+    ``by`` among all applicants; rows where ``by`` is missing form their own group.
+    """
+    require_aligned(shap_values, values)
+    if not by.index.equals(values.index):
+        raise ValueError(f"{by.name} and feature values have different index labels or order")
+    groups = pd.Series("missing", index=by.index, dtype=object)
+    present = by.notna()
+    groups.loc[present] = pd.qcut(by[present], 3, labels=list(TERCILE_LABELS)).astype(str)
+    tail = values >= values.dropna().quantile(tail_quantile)  # NaN >= q is False
+    grouped = shap_values[tail].groupby(groups[tail], sort=True).agg(["size", "mean"])
+    return {
+        str(group): {"n_rows": int(row["size"]), "mean_shap": float(row["mean"])}
+        for group, row in grouped.iterrows()
+    }
+
+
+def shift_tail(
+    explainer: ShapExplainer,
+    inputs: pd.DataFrame,
+    feature: str,
+    *,
+    tail_quantile: float = TAIL_QUANTILE,
+) -> dict[str, float | int]:
+    """What the model does when only ``feature`` changes, JSON-ready: the tail rows (value at
+    or above ``tail_quantile``) get the median value of the decile just below the tail, all
+    other inputs unchanged.
+
+    SHAP shares credit among correlated features, so a negative SHAP on the tail could be an
+    artefact of that sharing. A PD that rises when the tail is moved down shows that the model
+    function itself treats the top values as less risky than the ones just below.
+    """
+    x = inputs[feature]
+    present = x.dropna()
+    top_edge = present.quantile(tail_quantile)
+    below = (x >= present.quantile(tail_quantile - 0.1)) & (x < top_edge)
+    tail = x >= top_edge
+    moved = inputs.loc[tail].assign(**{feature: float(x[below].median())})
+    before = explainer.log_odds(inputs.loc[tail])
+    after = explainer.log_odds(moved)
+    return {
+        "n_rows": int(tail.sum()),
+        "mean_log_odds_change": float(np.mean(after - before)),
+        "share_of_rows_pd_rises": float(np.mean(after > before)),
+        "mean_pd_before": float(np.mean(expit(before))),
+        "mean_pd_after": float(np.mean(expit(after))),
+    }
+
+
+def tail_check(
+    explainer: ShapExplainer,
+    inputs: pd.DataFrame,
+    values: pd.DataFrame,
+    labels: pd.Series,
+    feature: str,
+    *,
+    by: str = TAIL_CHECK_BY,
+) -> dict[str, Any]:
+    """Deciles, the tail by terciles of ``by`` and the shift check for one numeric feature."""
+    require_aligned(values, inputs)
+    return {
+        "deciles": decile_profile(inputs[feature], values[feature], labels),
+        f"tail_by_{by}_tercile": tail_by_tercile(inputs[feature], values[feature], inputs[by]),
+        "tail_moved_to_decile_9_median": shift_tail(explainer, inputs, feature),
+    }
+
+
 def split_usage(booster: lgb.LGBMClassifier, features: Sequence[str]) -> dict[str, dict[str, float]]:
     """How often the trees split on each feature and the total gain of those splits."""
     names = [str(name) for name in booster.booster_.feature_name()]
@@ -531,6 +816,7 @@ def plot_beeswarm(
     which shap draws in grey: their integer codes have no order, so colouring them would mislead.
     """
     output = _png_path(path)
+    require_aligned(values, inputs)
     data = inputs.copy()
     for column in data.columns:
         if isinstance(data[column].dtype, pd.CategoricalDtype):
@@ -585,6 +871,7 @@ def plot_waterfall(
     feature values are left out (D-17: those plots are the ones that may be published).
     """
     output = _png_path(path)
+    require_aligned(shap_row, input_row)
     log_odds = base_value + float(shap_row.sum())
     data = (
         np.array(["missing" if pd.isna(v) else v for v in input_row.tolist()], dtype=object)
@@ -626,6 +913,9 @@ def write_factors_md(
         "",
         "Direction: for a numeric feature, the Spearman rho between its value and its SHAP value "
         f"on valid (missing values left out); |rho| < {MONOTONIC_RHO} is called non-monotonic. "
+        "A trend whose top decile (values at or above the "
+        f"{TAIL_QUANTILE:.0%} quantile) has a mean SHAP of the opposite sign to rho is called "
+        '"non-monotonic at the tail". '
         "For a categorical feature, the categories with the highest and lowest mean SHAP among "
         f"those with at least {MIN_CATEGORY_ROWS} valid rows.",
         "",
@@ -763,6 +1053,11 @@ def main() -> None:
                 )
             )
 
+    tail_checks = {
+        feature: tail_check(explainer, inputs, values, y_valid, feature)
+        for feature in TAIL_CHECK_FEATURES
+        if feature in values.columns
+    }
     placeholder = inputs[PLACEHOLDER_FLAG] == 1
     ranks = {f: rank for rank, f in enumerate(importance.index, start=1)}
     section = {
@@ -789,6 +1084,12 @@ def main() -> None:
             for rank, f in enumerate(importance.index[:SUMMARY_TOP], start=1)
         ],
         "factors_md_directions": directions,
+        "tail_checks": {
+            "rows": "split.valid",
+            "tail": f"value at or above the {TAIL_QUANTILE} quantile of the feature",
+            "by": TAIL_CHECK_BY,
+            **tail_checks,
+        },
         "credit_split": {
             "days_employed_vs_flag": {
                 "booster": split_usage(explainer.booster, EMPLOYMENT_GROUP),
@@ -818,6 +1119,31 @@ def main() -> None:
     _print_report(section, factors_md, figures)
 
 
+def _print_tail_checks(checks: Mapping[str, Any]) -> None:
+    by = checks["by"]
+    for feature in TAIL_CHECK_FEATURES:
+        if feature not in checks:
+            continue
+        check = checks[feature]
+        print(f"tail check {feature}: bin, rows, value range, mean SHAP, share SHAP < 0, default rate")
+        for b in check["deciles"]:
+            print(
+                f"  {b['bin']:>2} {b['n_rows']:>6,} [{b['value_min']:>11,.1f}, {b['value_max']:>11,.1f}] "
+                f"{b['mean_shap']:+.4f} {b['share_negative_shap']:.3f} {b['default_rate']:.4f}"
+            )
+        tercile = ", ".join(
+            f"{group} {g['mean_shap']:+.4f} (n = {g['n_rows']:,})"
+            for group, g in check[f"tail_by_{by}_tercile"].items()
+        )
+        print(f"  top decile, mean SHAP by {by} tercile: {tercile}")
+        shift = check["tail_moved_to_decile_9_median"]
+        print(
+            f"  top decile moved to the decile-9 median: log-odds {shift['mean_log_odds_change']:+.4f}, "
+            f"PD rises on {shift['share_of_rows_pd_rises']:.1%} of rows, mean PD "
+            f"{shift['mean_pd_before']:.4f} -> {shift['mean_pd_after']:.4f}"
+        )
+
+
 def _print_report(section: Mapping[str, Any], factors_md: Path, figures: Sequence[Path]) -> None:
     print(f"valid rows explained: {section['rows']['n_rows']:,}")
     print(
@@ -832,6 +1158,7 @@ def _print_report(section: Mapping[str, Any], factors_md: Path, figures: Sequenc
     print("factors.md directions:")
     for feature, direction in section["factors_md_directions"].items():
         print(f"  {feature:<32} {direction['text']}")
+    _print_tail_checks(section["tail_checks"])
     for name, part in section["credit_split"].items():
         print(f"{name}: ranks of {section['n_features']}: {part['rank']}; booster {part['booster']}")
         if "shap_spearman_rho" in part:

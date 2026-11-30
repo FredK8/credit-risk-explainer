@@ -1,7 +1,8 @@
 """Tests for credit_risk.explain on synthetic applicants and hand-made SHAP values.
 
-The model tests fit a small LightGBM through the real ``fit_lightgbm`` (native categories,
-native NaN, early stopping), so the checks cover the same path as the D-14 model. No Kaggle
+The model tests use the small LightGBM of tests/conftest.py, fitted through the real
+``fit_lightgbm`` (native categories, native NaN, early stopping), so the checks cover the same
+path as the D-14 model. No Kaggle
 data is needed. Figures run on the non-interactive Agg backend; only the PNG file is checked.
 """
 
@@ -26,6 +27,7 @@ from credit_risk.explain import (
     assert_additive,
     check_reported_model,
     credit_split,
+    decile_profile,
     describe_direction,
     direction_of,
     expit,
@@ -35,69 +37,31 @@ from credit_risk.explain import (
     pick_waterfall_applicants,
     plot_beeswarm,
     plot_waterfall,
+    require_aligned,
     shap_rho,
+    shift_tail,
     split_usage,
+    tail_by_tercile,
+    tail_check,
     top_factors,
     write_factors_md,
 )
 from credit_risk.features import PLACEHOLDER_FLAG
-from credit_risk.train import LIGHTGBM, features_and_target, fit_lightgbm, predict_pd
+from credit_risk.train import features_and_target, predict_pd
 
 matplotlib.use("Agg")
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
-def synthetic_applications(n_rows: int, seed: int, first_id: int) -> pd.DataFrame:
-    """Made-up applicants whose risk depends on several features, with gaps and placeholders."""
-    rng = np.random.default_rng(seed)
-    ext = rng.uniform(0, 1, n_rows)
-    age = -rng.integers(7_000, 25_000, n_rows)
-    income = rng.uniform(1e5, 3e5, n_rows)
-    credit = rng.uniform(2e5, 9e5, n_rows)
-    annuity = credit / rng.uniform(10, 30, n_rows)
-    placeholder = rng.uniform(size=n_rows) < 0.2
-    occupation = rng.choice(np.array(["Laborers", "Drivers", "Managers", None], dtype=object), n_rows)
-    log_odds = (
-        -2.0
-        - 3.0 * (ext - 0.5)
-        + 0.4 * (credit / income - 3.0)
-        + 0.6 * (occupation == "Laborers")
-        - 0.5 * placeholder
-        + (age + 16_000) / 8_000
-    )
-    target = rng.binomial(1, 1 / (1 + np.exp(-log_odds)))
-    return pd.DataFrame(
-        {
-            "SK_ID_CURR": np.arange(first_id, first_id + n_rows),
-            "TARGET": target.astype("int8"),
-            "CODE_GENDER": pd.array(rng.choice(["M", "F"], n_rows), dtype="str"),
-            "EXT_SOURCE_3": np.where(rng.uniform(size=n_rows) < 0.2, np.nan, ext),
-            "DAYS_BIRTH": age,
-            "DAYS_EMPLOYED": np.where(placeholder, 365243, -rng.integers(100, 10_000, n_rows)),
-            "AMT_INCOME_TOTAL": income,
-            "AMT_CREDIT": credit,
-            "AMT_ANNUITY": annuity,
-            "OCCUPATION_TYPE": pd.array(occupation, dtype="str"),
-            "ORGANIZATION_TYPE": pd.array(
-                rng.choice(["Trade: type 7", "Business Entity Type 3", "XNA"], n_rows), dtype="str"
-            ),
-        }
-    )
+@pytest.fixture(scope="module")
+def parts(toy_parts: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    return toy_parts
 
 
 @pytest.fixture(scope="module")
-def parts() -> dict[str, pd.DataFrame]:
-    return {
-        "fit": synthetic_applications(3000, seed=21, first_id=1),
-        "early_stopping": synthetic_applications(800, seed=22, first_id=10_000),
-        "valid": synthetic_applications(300, seed=23, first_id=20_000),
-    }
-
-
-@pytest.fixture(scope="module")
-def model(parts: dict[str, pd.DataFrame]) -> Pipeline:
-    return fit_lightgbm(LIGHTGBM, parts["fit"], parts["early_stopping"])
+def model(toy_model: Pipeline) -> Pipeline:
+    return toy_model
 
 
 @pytest.fixture(scope="module")
@@ -282,6 +246,7 @@ class TestFeatureNames:
             write_descriptions(tmp_path / "descriptions.csv"),
             engineered={"CREDIT_TO_INCOME": "Loan amount divided by income"},
             notes={"DAYS_EMPLOYED": "missing for pensioners", "NOT_THERE": "ignored"},
+            overrides={},
         )
         assert dict(names.descriptions) == {
             "DAYS_EMPLOYED": (
@@ -291,6 +256,23 @@ class TestFeatureNames:
             "AMT_CREDIT": "Credit amount of the loan",  # stripped, spaces collapsed
             "CREDIT_TO_INCOME": "Loan amount divided by income",
         }
+
+    def test_overrides_replace_the_kaggle_text_before_notes(self, tmp_path: Path) -> None:
+        names = FeatureNames.from_csv(
+            write_descriptions(tmp_path / "descriptions.csv"),
+            engineered={},
+            notes={"AMT_CREDIT": "note"},
+            overrides={"AMT_CREDIT": "Loan size", "EXT_SOURCE_9": "Score nine"},
+        )
+        assert names.name("AMT_CREDIT") == "Loan size; note"
+        assert names.name("EXT_SOURCE_9") == "Score nine"  # set even without a Kaggle row
+
+    def test_default_overrides_name_the_external_scores(self, tmp_path: Path) -> None:
+        names = FeatureNames.from_csv(write_descriptions(tmp_path / "descriptions.csv"))
+        for n in (1, 2, 3):
+            assert names.name(f"EXT_SOURCE_{n}") == (
+                f"External score {n} (normalized; source not disclosed by Home Credit)"
+            )
 
     def test_name_falls_back_to_the_code(self) -> None:
         names = FeatureNames({"A": "Alpha"})
@@ -510,3 +492,200 @@ def test_feature_value_conversion() -> None:
     assert feature_value(pd.NA) is None
     assert feature_value("MISSING") == "MISSING"
     assert feature_value(np.int8(1)) == 1.0 and isinstance(feature_value(np.int8(1)), float)
+
+
+class TestAlignment:
+    """Feature rows and SHAP rows must be the same applicants in the same order wherever they
+    are paired; the plots hand shap bare arrays, so a mismatch would not raise by itself."""
+
+    FRAME = pd.DataFrame({"a": [1.0, 2.0, 3.0], "b": [4.0, 5.0, 6.0]}, index=[11, 12, 13])
+
+    def test_identical_layout_passes(self) -> None:
+        require_aligned(self.FRAME * 0.1, self.FRAME)
+        require_aligned((self.FRAME * 0.1).loc[12], self.FRAME.loc[12])
+        require_aligned((self.FRAME * 0.1)["a"], self.FRAME["a"])
+
+    @pytest.mark.parametrize(
+        "shap_values",
+        [
+            FRAME.iloc[[1, 0, 2]],  # same ids, other order
+            FRAME.set_axis([11, 12, 14]),  # another applicant
+            FRAME[["b", "a"]],  # columns swapped
+            FRAME.iloc[:2],  # a row missing
+        ],
+    )
+    def test_frames_out_of_line_raise(self, shap_values: pd.DataFrame) -> None:
+        with pytest.raises(ValueError, match="different"):
+            require_aligned(shap_values, self.FRAME)
+
+    def test_rows_of_different_applicants_raise(self) -> None:
+        with pytest.raises(ValueError, match="SHAP values are for 12"):
+            require_aligned(self.FRAME.loc[12], self.FRAME.loc[13])
+
+    def test_columns_of_different_features_raise(self) -> None:
+        with pytest.raises(ValueError, match="SHAP values are for a, feature values for b"):
+            require_aligned(self.FRAME["a"], self.FRAME["b"])
+
+    def test_frame_against_series_raises(self) -> None:
+        with pytest.raises(ValueError, match="DataFrame"):
+            require_aligned(self.FRAME, self.FRAME["a"])
+
+    def test_beeswarm_gets_each_applicants_own_values(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        inputs = pd.DataFrame(
+            {"x": [1.0, 2.0, 3.0, 4.0], "y": [10.0, 20.0, 30.0, 40.0]}, index=[104, 101, 103, 102]
+        )
+        values = inputs * 0.01  # each SHAP value is 1% of its own feature value
+        captured = {}
+
+        def fake_beeswarm(explanation, **kwargs):  # type: ignore[no-untyped-def]
+            captured["explanation"] = explanation
+            import matplotlib.pyplot as plt
+
+            plt.gca()
+
+        monkeypatch.setattr("shap.plots.beeswarm", fake_beeswarm)
+        plot_beeswarm(values, inputs, tmp_path / "summary.png")
+        explanation = captured["explanation"]
+        np.testing.assert_allclose(explanation.values, explanation.data * 0.01)
+        assert list(explanation.feature_names) == ["x", "y"]
+        with pytest.raises(ValueError, match="different"):
+            plot_beeswarm(values, inputs.sort_index(), tmp_path / "summary.png")
+
+    def test_waterfall_gets_the_applicants_own_values(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        inputs = pd.DataFrame({"x": [1.0, 2.0], "y": [np.nan, 5.0]}, index=[7, 8])
+        values = pd.DataFrame({"x": [0.3, -0.2], "y": [-0.1, 0.4]}, index=[7, 8])
+        captured = {}
+
+        def fake_waterfall(explanation, **kwargs):  # type: ignore[no-untyped-def]
+            captured["explanation"] = explanation
+            import matplotlib.pyplot as plt
+
+            plt.gca()
+
+        monkeypatch.setattr("shap.plots.waterfall", fake_waterfall)
+        plot_waterfall(
+            values.loc[8], inputs.loc[8], -2.0, tmp_path / "w.png", title="t", show_values=True
+        )
+        explanation = captured["explanation"]
+        assert list(explanation.feature_names) == ["x", "y"]
+        assert explanation.values.tolist() == [-0.2, 0.4]
+        assert explanation.data.tolist() == [2.0, 5.0]
+        with pytest.raises(ValueError, match="SHAP values are for 8"):
+            plot_waterfall(
+                values.loc[8], inputs.loc[7], -2.0, tmp_path / "w.png", title="t", show_values=True
+            )
+
+    def test_direction_rejects_shap_values_of_other_applicants(self) -> None:
+        x = pd.Series([1.0, 2.0, 3.0], index=[1, 2, 3], name="X")
+        shap_values = pd.Series([0.1, 0.2, 0.3], index=[3, 2, 1], name="X")
+        with pytest.raises(ValueError, match="different"):
+            describe_direction("X", x, shap_values)
+
+    def test_explainer_rows_follow_the_input_order(
+        self, explainer: ShapExplainer, valid_features: pd.DataFrame
+    ) -> None:
+        shuffled = valid_features.sample(frac=1.0, random_state=0)
+        inputs = explainer.model_inputs(shuffled)
+        values, _ = explainer.shap_values(inputs)
+        assert inputs.index.equals(shuffled.index)
+        require_aligned(values, inputs)
+        # The same applicant gets the same SHAP values whatever the order of the frame.
+        ordered, _ = explainer.shap_values(explainer.model_inputs(valid_features))
+        pd.testing.assert_frame_equal(values.loc[ordered.index], ordered)
+
+
+class TestTailDirection:
+    X = pd.Series(np.arange(1.0, 21.0), name="X")
+
+    def test_rising_trend_whose_top_decile_turns_down(self) -> None:
+        shap_values = pd.Series(np.r_[np.linspace(-1, 1, 18), -0.5, -0.6], name="X")
+        result = describe_direction("X", self.X, shap_values)
+        assert result["rho"] > 0.3
+        assert result["top_decile_mean_shap"] == pytest.approx(-0.55)
+        assert result["tail_reversal"] is True
+        assert result["monotonic"] is False
+        assert result["text"] == f"non-monotonic at the tail (rho = {result['rho']:+.2f})"
+
+    def test_falling_trend_whose_top_decile_turns_up_with_days_note(self) -> None:
+        shap_values = pd.Series(np.r_[np.linspace(1, -1, 18), 0.5, 0.4], name="DAYS_BIRTH")
+        result = describe_direction("DAYS_BIRTH", self.X.rename("DAYS_BIRTH"), shap_values)
+        assert result["rho"] < -0.3
+        assert result["text"] == (
+            f"non-monotonic at the tail (rho = {result['rho']:+.2f}) "
+            "(negative days, higher = more recent)"
+        )
+
+    def test_tail_with_the_same_sign_stays_monotonic(self) -> None:
+        shap_values = pd.Series(np.linspace(-1, 1, 20), name="X")
+        result = describe_direction("X", self.X, shap_values)
+        assert result["tail_reversal"] is False
+        assert result["text"] == "higher -> raises risk (rho = +1.00)"
+
+    def test_weak_rho_is_plain_non_monotonic_even_with_a_reversed_tail(self) -> None:
+        shap_values = pd.Series(np.r_[np.tile([0.2, -0.2], 9), 0.05, 0.06], name="X")
+        result = describe_direction("X", self.X, shap_values)
+        assert -0.3 < result["rho"] < 0  # the top decile's mean SHAP (+0.055) has the other sign
+        assert result["tail_reversal"] is False
+        assert result["text"].startswith("non-monotonic (rho = ")
+
+
+class TestTailChecks:
+    def test_decile_profile_known_answer(self) -> None:
+        x = pd.Series([1.0, 2.0, 3.0, 4.0, np.nan, 6.0], index=list("abcdef"), name="X")
+        shap_values = pd.Series([-1.0, -0.5, 0.5, 1.0, 9.0, 2.0], index=list("abcdef"), name="X")
+        labels = pd.Series([0, 1, 0, 0, 1, 1], index=list("abcdef"), name="TARGET")
+        profile = decile_profile(x, shap_values, labels, n_bins=2)
+        assert profile == [
+            {"bin": 1, "n_rows": 3, "value_min": 1.0, "value_max": 3.0, "mean_shap": pytest.approx(-1 / 3),
+             "share_negative_shap": pytest.approx(2 / 3), "default_rate": pytest.approx(1 / 3)},
+            {"bin": 2, "n_rows": 2, "value_min": 4.0, "value_max": 6.0, "mean_shap": 1.5,
+             "share_negative_shap": 0.0, "default_rate": 0.5},
+        ]
+        assert "default_rate" not in decile_profile(x, shap_values, n_bins=2)[0]
+        with pytest.raises(ValueError, match="labels"):
+            decile_profile(x, shap_values, labels.iloc[::-1], n_bins=2)
+
+    def test_tail_by_tercile_known_answer(self) -> None:
+        index = range(10)
+        x = pd.Series([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], index=index, dtype=float, name="X")
+        shap_values = pd.Series([0.0] * 7 + [-0.3, -0.1, 0.5], index=index, name="X")
+        # Terciles of "by" over all ten rows: 1-3 low, 4-6 middle, 7-9 high; row 9 missing.
+        by = pd.Series([1, 2, 3, 4, 5, 6, 7, 8, 9, np.nan], index=index, name="BY")
+        groups = tail_by_tercile(x, shap_values, by, tail_quantile=0.7)
+        # Tail: x >= 7.3, i.e. rows 7, 8, 9 (by = 8, 9, missing).
+        assert groups == {
+            "T3 high": {"n_rows": 2, "mean_shap": pytest.approx(-0.2)},
+            "missing": {"n_rows": 1, "mean_shap": 0.5},
+        }
+
+    def test_shift_tail_measures_the_model_not_shap(self) -> None:
+        class FakeExplainer:
+            """log-odds = -x: higher values are less risky by construction."""
+
+            def log_odds(self, inputs: pd.DataFrame) -> np.ndarray:
+                return -inputs["x"].to_numpy(dtype=float)
+
+        inputs = pd.DataFrame({"x": np.arange(1.0, 21.0), "other": 0.0})
+        result = shift_tail(FakeExplainer(), inputs, "x")  # type: ignore[arg-type]
+        # Tail: x >= 18.1 (19, 20); decile below: 16.2 <= x < 18.1 (17, 18), median 17.5.
+        assert result["n_rows"] == 2
+        assert result["mean_log_odds_change"] == pytest.approx(((19 - 17.5) + (20 - 17.5)) / 2)
+        assert result["share_of_rows_pd_rises"] == 1.0
+        assert result["mean_pd_after"] > result["mean_pd_before"]
+
+    def test_tail_check_on_the_toy_model(
+        self, explainer: ShapExplainer, parts: dict[str, pd.DataFrame]
+    ) -> None:
+        features, labels = features_and_target(parts["valid"])
+        inputs = explainer.model_inputs(features)
+        values, _ = explainer.shap_values(inputs)
+        check = tail_check(explainer, inputs, values, labels, "DAYS_BIRTH", by="EXT_SOURCE_3")
+        assert sum(b["n_rows"] for b in check["deciles"]) == len(inputs)
+        assert sum(g["n_rows"] for g in check["tail_by_EXT_SOURCE_3_tercile"].values()) == (
+            check["tail_moved_to_decile_9_median"]["n_rows"]
+        )
+        json.dumps(check, allow_nan=False)
