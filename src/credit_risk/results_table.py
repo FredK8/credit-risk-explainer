@@ -4,7 +4,8 @@ Every number in the README's results comes from here, never typed by hand (CLAUD
 tables are plain functions of the parsed metrics.json; ``replace_block`` swaps them into the
 README between two marker comments, so a rerun after new results only touches that block.
 
-Only valid-part numbers exist before Stage 8; the table headers say so.
+The test-part section (Stage 8, D-22) comes first once metrics.json has "test_final"; every other
+table is on the valid part, and its header says so.
 
 Usage: ``uv run python scripts/make_results_table.py [--readme README.md]``.
 """
@@ -34,6 +35,22 @@ METRIC_LABELS: tuple[tuple[str, str], ...] = (
     ("pr_auc", "PR-AUC"),
     ("brier", "Brier"),
 )
+# Stage 8 (D-22): the metrics.json section, its models (in column order) and its rows.
+FINAL_SECTION = "test_final"
+FINAL_MODELS: tuple[tuple[str, str], ...] = (
+    ("lightgbm", "LightGBM (D-14)"),
+    ("logreg_baseline", "Logistic regression"),
+)
+INTERVAL_LABELS: tuple[tuple[str, str], ...] = (("roc_auc", "ROC-AUC"), *METRIC_LABELS)
+POINT_LABELS: tuple[tuple[str, str], ...] = (
+    ("mean_pd", "Mean PD"),
+    ("observed_default_rate", "Observed default rate"),
+)
+CUTOFF_LABELS: tuple[tuple[str, str], ...] = (
+    ("approval_rate", "Approval rate"),
+    ("bad_rate_among_approved", "Bad rate among approved"),
+    ("share_of_defaulters_caught", "Share of defaulters caught"),
+)
 
 
 def model_metrics_table(metrics: Mapping[str, Any]) -> str:
@@ -62,16 +79,104 @@ def comparisons_table(metrics: Mapping[str, Any]) -> str:
     bureau = metrics.get("lightgbm_with_bureau", {}).get("paired_bootstrap_vs_lightgbm")
     if bureau is not None:
         pairs.append((bureau["a"], bureau["b"], bureau["metrics"]))
-    lines = [
-        "| a - b (valid, 2,000 paired bootstrap resamples) | "
-        + " | ".join(label for _, label in METRIC_LABELS)
-        + " |",
-        "| --- |" + " ---: |" * len(METRIC_LABELS),
-    ]
-    for a, b, values in pairs:
-        cells = [_difference(values[key], decimals=5 if key == "brier" else 4) for key, _ in METRIC_LABELS]
-        lines.append(f"| {a} - {b} | " + " | ".join(cells) + " |")
+    return _pairs_table("a - b (valid, 2,000 paired bootstrap resamples)", pairs)
+
+
+def final_metrics_table(metrics: Mapping[str, Any]) -> str:
+    """Stage 8: each metric on valid next to the test value with its 95% bootstrap interval."""
+    models = metrics[FINAL_SECTION]["models"]
+    header = ["Metric"]
+    for _, label in FINAL_MODELS:
+        header += [f"{label}, valid", f"{label}, test [95% CI]"]
+    lines = ["| " + " | ".join(header) + " |", "| --- |" + " ---: |" * (len(header) - 1)]
+    for key, label in INTERVAL_LABELS:
+        d = _decimals(key)
+        cells = [label]
+        for name, _ in FINAL_MODELS:
+            interval = models[name]["intervals"][key]
+            cells += [
+                f"{metrics[name]['valid'][key]:.{d}f}",
+                f"{interval['value']:.{d}f} [{interval['ci_low']:.{d}f}, {interval['ci_high']:.{d}f}]",
+            ]
+        lines.append("| " + " | ".join(cells) + " |")
+    for key, label in POINT_LABELS:
+        cells = [label]
+        for name, _ in FINAL_MODELS:
+            cells += [f"{metrics[name]['valid'][key]:.4f}", f"{models[name]['test'][key]:.4f}"]
+        lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
+
+
+def final_cutoff_table(metrics: Mapping[str, Any]) -> str:
+    """Stage 8: the D-20 cutoff row of the D-14 model on valid and on test, shares in percent."""
+    cutoff = metrics[FINAL_SECTION]["cutoff"]
+    lines = [
+        "| PD cutoff | Part | " + " | ".join(label for _, label in CUTOFF_LABELS) + " |",
+        "| ---: | --- |" + " ---: |" * len(CUTOFF_LABELS),
+    ]
+    for part in ("valid", "test"):
+        row = cutoff[part]
+        shares = " | ".join(f"{row[key]:.1%}" for key, _ in CUTOFF_LABELS)
+        lines.append(f"| {cutoff['value']:.2f} | {part} | {shares} |")
+    return "\n".join(lines) + "\n"
+
+
+def final_comparison_table(metrics: Mapping[str, Any]) -> str:
+    """Stage 8: the paired-bootstrap difference a - b on the test part."""
+    final = metrics[FINAL_SECTION]
+    pair = final["paired_bootstrap"]
+    n_resamples = final["method"]["n_resamples"]
+    return _pairs_table(
+        f"a - b (test, {n_resamples:,} paired bootstrap resamples)",
+        [(pair["a"], pair["b"], pair["metrics"])],
+    )
+
+
+def valid_outside_test_interval(metrics: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """(model label, metric label) for every valid value outside its test 95% interval: the
+    differences D-22 asks to report and discuss."""
+    models = metrics[FINAL_SECTION]["models"]
+    outside: list[tuple[str, str]] = []
+    for name, model_label in FINAL_MODELS:
+        for key, metric_label in INTERVAL_LABELS:
+            interval = models[name]["intervals"][key]
+            if not interval["ci_low"] <= metrics[name]["valid"][key] <= interval["ci_high"]:
+                outside.append((model_label, metric_label))
+    return outside
+
+
+def final_section(metrics: Mapping[str, Any]) -> str:
+    """The Stage 8 tables with their headings, or "" before the test part has been evaluated."""
+    if FINAL_SECTION not in metrics:
+        return ""
+    final = metrics[FINAL_SECTION]
+    n_rows = final["models"][FINAL_MODELS[0][0]]["test"]["n_rows"]
+    method = final["method"]
+    outside = valid_outside_test_interval(metrics)
+    outside_note = (
+        "Valid values outside their test interval: "
+        + ", ".join(f"{model} {metric}" for model, metric in outside)
+        + "."
+        if outside
+        else "Every valid value lies inside its test interval."
+    )
+    parts: Sequence[str] = (
+        "### Final evaluation on the test part (D-22)\n",
+        f"Both models scored once on the {n_rows:,} test applicants, which no fit, choice or "
+        "check used before. Valid numbers stand next to them; every choice was made on valid, so those are "
+        f"optimistic. Intervals: {method['interval']}, {method['n_resamples']:,} stratified "
+        f"resamples, seed {method['seed']}; they cover the sampling of test rows only, not "
+        "the randomness of training.\n",
+        final_metrics_table(metrics),
+        outside_note + "\n",
+        f"PD cutoff {final['cutoff']['value']:.2f} ({final['cutoff']['decision']}), "
+        "D-14 model:\n",
+        final_cutoff_table(metrics),
+        "Paired difference on test (higher is better for Gini, KS and PR-AUC; lower is better "
+        "for Brier):\n",
+        final_comparison_table(metrics),
+    )
+    return "\n".join(parts)
 
 
 def shap_table(metrics: Mapping[str, Any], top: int = 10) -> str:
@@ -92,8 +197,11 @@ def eval_section(eval_md: str | None) -> str:
 
 
 def results_markdown(metrics: Mapping[str, Any], eval_md: str | None) -> str:
-    """All result tables, with short headings, ready for the README block."""
+    """All result tables, with short headings, ready for the README block. The Stage 8 test
+    section comes first when metrics.json has it."""
+    final = final_section(metrics)
     parts: Sequence[str] = (
+        *((final,) if final else ()),
         "### Model metrics\n",
         model_metrics_table(metrics),
         "### Paired comparisons\n",
@@ -115,6 +223,22 @@ def replace_block(text: str, block: str, start: str = START_MARKER, end: str = E
     if begin == -1 or finish == -1 or finish < begin or text.count(start) != 1 or text.count(end) != 1:
         raise ValueError("the text needs exactly one start marker followed by one end marker")
     return text[: begin + len(start)] + "\n\n" + block.strip() + "\n\n" + text[finish:]
+
+
+def _pairs_table(title: str, pairs: Sequence[tuple[str, str, Mapping[str, Any]]]) -> str:
+    lines = [
+        f"| {title} | " + " | ".join(label for _, label in METRIC_LABELS) + " |",
+        "| --- |" + " ---: |" * len(METRIC_LABELS),
+    ]
+    for a, b, values in pairs:
+        cells = [_difference(values[key], decimals=_decimals(key)) for key, _ in METRIC_LABELS]
+        lines.append(f"| {a} - {b} | " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def _decimals(metric: str) -> int:
+    # Brier differences live in the fourth decimal, so it gets one more digit than the others.
+    return 5 if metric == "brier" else 4
 
 
 def _difference(values: Mapping[str, float], *, decimals: int) -> str:

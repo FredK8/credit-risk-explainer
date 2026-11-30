@@ -1,5 +1,6 @@
 """Tests for credit_risk.results_table on a hand-made metrics.json (no Kaggle data)."""
 
+import copy
 from typing import Any
 
 import pytest
@@ -9,10 +10,15 @@ from credit_risk.results_table import (
     START_MARKER,
     comparisons_table,
     eval_section,
+    final_comparison_table,
+    final_cutoff_table,
+    final_metrics_table,
+    final_section,
     model_metrics_table,
     replace_block,
     results_markdown,
     shap_table,
+    valid_outside_test_interval,
 )
 
 
@@ -78,6 +84,82 @@ def test_results_markdown_has_every_section() -> None:
     text = results_markdown(METRICS, None)
     for heading in ("### Model metrics", "### Paired comparisons", "### Global SHAP factors", "### LLM faithfulness"):
         assert heading in text
+
+
+def summary(value: float) -> dict[str, float]:
+    return {**valid(value), "n_rows": 46127}
+
+
+def ci(value: float) -> dict[str, float]:
+    return {"value": value, "ci_low": value - 0.01, "ci_high": value + 0.01}
+
+
+FINAL: dict[str, Any] = {
+    **METRICS,
+    "test_final": {
+        "models": {
+            name: {
+                "test": summary(g),
+                "intervals": {
+                    "roc_auc": ci((g + 1) / 2), "gini": ci(g), "ks": ci(0.37), "pr_auc": ci(0.25),
+                    "brier": ci(0.067844),
+                },
+            }
+            for name, g in (("lightgbm", 0.5), ("logreg_baseline", 0.49))
+        },
+        "cutoff": {
+            "value": 0.1, "decision": "D-20",
+            "valid": {"approval_rate": 0.753, "bad_rate_among_approved": 0.046, "share_of_defaulters_caught": 0.576},
+            "test": {"approval_rate": 0.75, "bad_rate_among_approved": 0.0471, "share_of_defaulters_caught": 0.5704},
+        },
+        "paired_bootstrap": {"a": "lightgbm", "b": "logreg_baseline",
+                             "metrics": METRICS["comparisons"]["lightgbm_vs_logreg_baseline"]["metrics"]},
+        "method": {"interval": "95% percentile bootstrap", "n_resamples": 2000, "seed": 42},
+    },
+}
+
+
+def test_final_metrics_table_puts_valid_next_to_test_with_intervals() -> None:
+    lines = final_metrics_table(FINAL).splitlines()
+    assert lines[0] == (
+        "| Metric | LightGBM (D-14), valid | LightGBM (D-14), test [95% CI] | "
+        "Logistic regression, valid | Logistic regression, test [95% CI] |"
+    )
+    assert len(lines) == 2 + 5 + 2  # header, rule, five metrics with intervals, two point rows
+    assert lines[3] == "| Gini | 0.5083 | 0.5000 [0.4900, 0.5100] | 0.4961 | 0.4900 [0.4800, 0.5000] |"
+    assert lines[6] == "| Brier | 0.06784 | 0.06784 [0.05784, 0.07784] | 0.06784 | 0.06784 [0.05784, 0.07784] |"
+    assert lines[7] == "| Mean PD | 0.0803 | 0.0803 | 0.0803 | 0.0803 |"
+
+
+def test_final_cutoff_table_valid_then_test() -> None:
+    lines = final_cutoff_table(FINAL).splitlines()
+    assert lines[2] == "| 0.10 | valid | 75.3% | 4.6% | 57.6% |"
+    assert lines[3] == "| 0.10 | test | 75.0% | 4.7% | 57.0% |"
+
+
+def test_final_comparison_table_names_the_test_part() -> None:
+    table = final_comparison_table(FINAL)
+    assert table.startswith("| a - b (test, 2,000 paired bootstrap resamples) | Gini |")
+    assert "| lightgbm - logreg_baseline | +0.0122 [+0.0022, +0.0222] |" in table
+
+
+def test_valid_values_outside_the_test_interval_are_listed() -> None:
+    # In FINAL every valid value sits inside its +/- 0.01 test interval, except LightGBM's Gini
+    # (valid 0.5083, test 0.50 [0.49, 0.51]) once the test interval is narrowed below it.
+    assert valid_outside_test_interval(FINAL) == []
+    assert "Every valid value lies inside its test interval." in final_section(FINAL)
+    narrowed = copy.deepcopy(FINAL)
+    narrowed["test_final"]["models"]["lightgbm"]["intervals"]["gini"] = ci(0.49)
+    assert valid_outside_test_interval(narrowed) == [("LightGBM (D-14)", "Gini")]
+    assert "Valid values outside their test interval: LightGBM (D-14) Gini." in final_section(narrowed)
+
+
+def test_final_section_only_after_stage_8_and_first_in_the_block() -> None:
+    assert final_section(METRICS) == ""
+    assert "Final evaluation" not in results_markdown(METRICS, None)
+    text = results_markdown(FINAL, None)
+    assert "46,127 test applicants" in final_section(FINAL)
+    assert text.index("### Final evaluation on the test part (D-22)") < text.index("### Model metrics")
 
 
 def test_replace_block_keeps_the_rest() -> None:

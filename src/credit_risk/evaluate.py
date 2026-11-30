@@ -16,6 +16,8 @@ Everything here is stateless, so it is plain functions (CLAUDE.md). Each functio
   ``update_metrics_json`` writes such results into reports/metrics.json.
 - ``paired_bootstrap`` compares two models on the same applicants: the difference of each
   metric with a bootstrap confidence interval over those applicants.
+- ``bootstrap_interval`` gives one model's metrics a bootstrap confidence interval, drawn the
+  same way as ``paired_bootstrap``.
 """
 
 from __future__ import annotations
@@ -156,10 +158,7 @@ def paired_bootstrap(
     """
     labels, a = _check_inputs(y_true, score_a, both_classes=True)
     _, b = _check_inputs(labels, score_b, both_classes=True)
-    if not metrics:
-        raise ValueError("metrics must name at least one metric")
-    if n_resamples < 1:
-        raise ValueError(f"n_resamples must be at least 1, got {n_resamples}")
+    _check_bootstrap_options(metrics, n_resamples)
     rng = np.random.default_rng(seed)
     functions = tuple(metrics.values())
     differences = np.empty((n_resamples, len(functions)))
@@ -177,6 +176,52 @@ def paired_bootstrap(
             "ci_low": float(low),
             "ci_high": float(high),
             "share_a_greater": float(np.mean(differences[:, column] > 0)),
+        }
+    return result
+
+
+def bootstrap_interval(
+    y_true: npt.ArrayLike,
+    y_score: npt.ArrayLike,
+    metrics: Mapping[str, Metric],
+    *,
+    n_resamples: int = 2000,
+    seed: int = 42,
+    stratified: bool = True,
+) -> dict[str, dict[str, float]]:
+    """Bootstrap interval of each metric for one model's scores.
+
+    Each resample draws applicants with replacement and computes every metric on them. The
+    draws are those of ``paired_bootstrap`` (same ``_resample_rows``, same seed handling), so
+    with the same labels, seed and settings both functions see the same resamples. With
+    ``stratified=True`` every resample keeps the observed number of defaults.
+
+    Returns, for each named metric (JSON-ready):
+
+    - ``value``: the metric on all applicants;
+    - ``ci_low`` and ``ci_high``: the 2.5th and 97.5th percentiles of the resampled values
+      (a 95% percentile interval).
+
+    The interval covers the sampling of these applicants only, not the randomness of training.
+    """
+    labels, scores = _check_inputs(y_true, y_score, both_classes=True)
+    _check_bootstrap_options(metrics, n_resamples)
+    rng = np.random.default_rng(seed)
+    functions = tuple(metrics.values())
+    values = np.empty((n_resamples, len(functions)))
+    for resample in range(n_resamples):
+        rows = _resample_rows(labels, rng, stratified=stratified)
+        drawn = labels[rows]
+        for column, metric in enumerate(functions):
+            values[resample, column] = metric(drawn, scores[rows])
+
+    result: dict[str, dict[str, float]] = {}
+    for column, (name, metric) in enumerate(metrics.items()):
+        low, high = np.percentile(values[:, column], _CI_PERCENTILES)
+        result[name] = {
+            "value": float(metric(labels, scores)),
+            "ci_low": float(low),
+            "ci_high": float(high),
         }
     return result
 
@@ -492,6 +537,13 @@ def _check_cutoffs(cutoffs: npt.ArrayLike) -> npt.NDArray[np.float64]:
     if not (np.isfinite(levels) & (levels >= 0) & (levels <= 1)).all():
         raise ValueError("cutoffs must be finite PD levels in [0, 1]")
     return levels
+
+
+def _check_bootstrap_options(metrics: Mapping[str, Metric], n_resamples: int) -> None:
+    if not metrics:
+        raise ValueError("metrics must name at least one metric")
+    if n_resamples < 1:
+        raise ValueError(f"n_resamples must be at least 1, got {n_resamples}")
 
 
 def _resample_rows(

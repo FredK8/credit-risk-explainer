@@ -19,6 +19,7 @@ from scipy.stats import ks_2samp
 from credit_risk.evaluate import (
     _cumulative_shares,
     _resample_rows,
+    bootstrap_interval,
     brier,
     cutoff_table,
     cutoff_table_markdown,
@@ -515,6 +516,88 @@ def test_paired_bootstrap_rejects_bad_input(
     }
     with pytest.raises(ValueError, match=message):
         paired_bootstrap(**{**arguments, **kwargs})
+
+
+# --- bootstrap_interval (one model) ---
+
+INTERVAL_METRICS: dict[str, Metric] = {"roc_auc": roc_auc, **ALL_METRICS}
+
+
+def test_perfect_scores_give_a_degenerate_interval_at_the_top(bootstrap_data: ToyData) -> None:
+    # Every default scores above every non-default. A stratified resample still holds both
+    # classes, and its rows keep that order, so every resample is perfect too.
+    y, _ = bootstrap_data
+    perfect = np.where(y == 1, 0.9, 0.1)
+    result = bootstrap_interval(y, perfect, INTERVAL_METRICS, n_resamples=100)
+    for name in ("roc_auc", "gini", "ks", "pr_auc"):
+        assert result[name] == {"value": 1.0, "ci_low": 1.0, "ci_high": 1.0}, name
+
+
+def test_constant_scores_give_known_values_in_every_stratified_resample() -> None:
+    # 20 defaults among 100 applicants, all scored 0.5. Stratification keeps 20 defaults in each
+    # resample, so every resample has AUC 0.5, Gini 0, KS 0, average precision 0.2 (the
+    # default share) and Brier 0.25 ((0.5)^2 for everyone): the interval collapses to the value.
+    y = np.array([0] * 80 + [1] * 20)
+    constant = np.full(y.size, 0.5)
+    expected = {"roc_auc": 0.5, "gini": 0.0, "ks": 0.0, "pr_auc": 0.2, "brier": 0.25}
+    result = bootstrap_interval(y, constant, INTERVAL_METRICS, n_resamples=50)
+    for name, value in expected.items():
+        assert result[name]["value"] == pytest.approx(value), name
+        assert result[name]["ci_low"] == pytest.approx(value), name
+        assert result[name]["ci_high"] == pytest.approx(value), name
+
+
+def test_value_is_the_metric_on_all_rows_and_lies_in_the_interval(bootstrap_data: ToyData) -> None:
+    y, pd_score = bootstrap_data
+    result = bootstrap_interval(y, pd_score, INTERVAL_METRICS, n_resamples=200)
+    for name, metric in INTERVAL_METRICS.items():
+        assert result[name]["value"] == metric(y, pd_score), name
+        assert result[name]["ci_low"] < result[name]["value"] < result[name]["ci_high"], name
+
+
+def test_interval_uses_the_same_resamples_as_paired_bootstrap(bootstrap_data: ToyData) -> None:
+    # Against constant scores, whose Gini is 0 in every stratified resample, the paired
+    # difference equals the model's own Gini resample by resample. Same seed, same draws, so
+    # the two intervals must be identical.
+    y, pd_score = bootstrap_data
+    constant = np.full(y.size, 0.5)
+    paired = paired_bootstrap(y, pd_score, constant, {"gini": gini}, n_resamples=200, seed=42)
+    single = bootstrap_interval(y, pd_score, {"gini": gini}, n_resamples=200, seed=42)
+    assert single["gini"]["ci_low"] == pytest.approx(paired["gini"]["ci_low"])
+    assert single["gini"]["ci_high"] == pytest.approx(paired["gini"]["ci_high"])
+
+
+def test_interval_seed_reproducibility_and_json(bootstrap_data: ToyData) -> None:
+    y, pd_score = bootstrap_data
+    first = bootstrap_interval(y, pd_score, INTERVAL_METRICS, n_resamples=50, seed=42)
+    assert first == bootstrap_interval(y, pd_score, INTERVAL_METRICS, n_resamples=50, seed=42)
+    assert first != bootstrap_interval(y, pd_score, INTERVAL_METRICS, n_resamples=50, seed=7)
+    json.dumps(first, allow_nan=False)
+    assert list(first) == list(INTERVAL_METRICS)
+    assert all(type(v) is float for entry in first.values() for v in entry.values())
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        pytest.param({"metrics": {}}, "at least one metric", id="no-metrics"),
+        pytest.param({"n_resamples": 0}, "at least 1", id="zero-resamples"),
+        pytest.param({"y_score": [0.1, 0.2]}, "same non-zero length", id="wrong-length"),
+        pytest.param({"y_true": np.zeros(400, dtype=int)}, "both classes", id="one-class"),
+    ],
+)
+def test_bootstrap_interval_rejects_bad_input(
+    bootstrap_data: ToyData, kwargs: dict[str, Any], message: str
+) -> None:
+    y, pd_score = bootstrap_data
+    arguments: dict[str, Any] = {
+        "y_true": y,
+        "y_score": pd_score,
+        "metrics": {"gini": gini},
+        "n_resamples": 5,
+    }
+    with pytest.raises(ValueError, match=message):
+        bootstrap_interval(**{**arguments, **kwargs})
 
 
 class TestCutoffTableMarkdown:
