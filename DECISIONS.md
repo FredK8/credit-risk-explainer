@@ -53,3 +53,24 @@ Entries are added only after Andrew decides. Append each new entry at the end of
   - Medians barely differ (credit/income 3.27 vs 3.25; annuity/income 0.162 vs 0.169), but quintiles show the shape: the default rate rises with annuity/income from 7.2% in the lowest quintile to 8.5-8.7% in the top two, while credit/income is an inverted U (7.3% → 8.9% → 7.3%). LightGBM can use that shape; logistic regression mostly cannot.
   - Limitations: the two ratios are strongly correlated (Spearman 0.79) and also correlated with the raw amounts, so SHAP will split credit between them. AMT_ANNUITY is missing in 12 rows, so annuity/income is NaN there and goes through the same imputer. Income has no zeros, so division is safe.
 - Effect on metrics, if measured: not measured yet; P1/P2 will report valid Gini with and without the ratios
+
+### D-05 · Train/valid/test split · 2026-11-30
+
+- Options considered: stratified 70/15/15; stratified 80/10/10; out-of-time split; 5-fold CV
+- Choice (Andrew): stratified 70/15/15 by TARGET, seed 42
+- Why:
+  - Train fits the model, valid is used for every choice (model, calibration, cutoff), test is used once in P8, so the final estimate is not optimistic.
+  - 70/15/15 leaves about 3,700 defaults in valid (vs about 2,500 at 80/10/10), which keeps AUC, calibration bins and the cutoff table stable; the extra 30k training rows would add little.
+  - Stratification keeps the 8.07% default rate equal in all three parts. SK_ID_CURR is unique, so no client appears in two parts.
+  - Limitation: the data has no application date, so an out-of-time split, the standard in banking, is not possible. Stated in the README.
+- Effect on metrics, if measured: not measured yet
+
+### D-06 · Class weights · 2026-11-30
+
+- Options considered: class_weight=None; class_weight="balanced"
+- Choice (Andrew): None, for both logistic regression and LightGBM
+- Why:
+  - The output must be a usable PD. With no weights the average prediction matches the real default rate; "balanced" weighs each default 11.4 times more and shifts predictions towards 50%, so they would need recalibration.
+  - Weighting barely changes the ranking, so Gini and KS gain little.
+  - Imbalance is handled elsewhere: threshold-free metrics (Gini, KS, PR-AUC) and an explicit cutoff chosen from the cutoff table.
+- Effect on metrics, if measured: not measured yet
