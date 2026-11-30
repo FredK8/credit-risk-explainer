@@ -19,9 +19,10 @@ so it is measured, not hidden by retries.
 Free-tier rate limits: a call that fails with HTTP 429 (or 500/503/504) is repeated after a
 pause that doubles each time, or after the delay the API asks for if that is longer.
 
-Pending decisions (docs/queue.md): ``GEMINI_MODEL`` and the PD cutoff are None until Andrew
-chooses them; the CLI refuses to call the API without both. ``prompts/system.md`` is a stub
-until Andrew writes it, and the CLI refuses to use a stub.
+Run settings (D-21): ``GEMINI_MODEL`` = gemini-3.6-flash, at most 3 answers (the first plus
+two repairs) and 6 tool calls per applicant; the PD cutoff is ``tools.DECISION_CUTOFF``
+(0.10, D-20). ``prompts/system.md`` is a stub until Andrew writes it, and the CLI refuses to
+use a stub.
 
 The API key comes from ``GEMINI_API_KEY`` in ``.env`` (python-dotenv). It is never printed.
 
@@ -59,15 +60,15 @@ from credit_risk.tools import (
     check_cutoff,
 )
 
-# Pending decision (docs/queue.md): which Gemini model. None until Andrew chooses.
-GEMINI_MODEL: str | None = None
+# D-21: available on the free tier and completed function calling in the smoke test.
+GEMINI_MODEL = "gemini-3.6-flash"
 SYSTEM_PROMPT_PATH = PROJECT_ROOT / "prompts" / "system.md"
 ENV_PATH = PROJECT_ROOT / ".env"
 API_KEY_VARIABLE = "GEMINI_API_KEY"
 TEMPERATURE = 0.0  # CLAUDE.md
 SEED = 42
-MAX_ATTEMPTS = 3  # answers per applicant: the first one plus at most two repairs
-MAX_TOOL_CALLS = 6  # function calls per applicant; two are needed, more means a loop
+MAX_ATTEMPTS = 3  # D-21: answers per applicant, the first one plus at most two repairs
+MAX_TOOL_CALLS = 6  # D-21: function calls per applicant; two are needed, more means a loop
 REQUEST_TIMEOUT_MS = 120_000
 STUB_MARKER = "TODO (Andrew)"
 
@@ -135,7 +136,7 @@ class LLMConfig:
 
     def __post_init__(self) -> None:
         if not self.model:
-            raise ValueError("choose a Gemini model (pending decision in docs/queue.md)")
+            raise ValueError(f"the Gemini model name is empty (D-21 uses {GEMINI_MODEL})")
         if self.max_attempts < 1 or self.max_tool_calls < 1:
             raise ValueError("max_attempts and max_tool_calls must be at least 1")
 
@@ -489,17 +490,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI: explain one valid applicant's decision with Gemini and print the validated JSON."""
     parser = argparse.ArgumentParser(prog="python -m credit_risk.llm", description=__doc__.split("\n")[0])
     parser.add_argument("sk_id", type=int, help="SK_ID_CURR of a valid applicant")
-    parser.add_argument("--model", default=GEMINI_MODEL, help="Gemini model (pending decision)")
-    parser.add_argument("--cutoff", type=float, default=DECISION_CUTOFF, help="PD cutoff (pending decision)")
+    parser.add_argument("--model", default=GEMINI_MODEL, help=f"Gemini model (default {GEMINI_MODEL}, D-21)")
+    parser.add_argument("--cutoff", type=float, default=DECISION_CUTOFF,
+                        help=f"PD cutoff (default {DECISION_CUTOFF}, D-20)")
     parser.add_argument("--prompt", type=Path, default=SYSTEM_PROMPT_PATH, help="system prompt file")
     parser.add_argument("--max-attempts", type=int, default=MAX_ATTEMPTS)
     parser.add_argument("--brief", action="store_true", help="print only the keys and cited factors")
     args = parser.parse_args(argv)
-    if args.model is None:
-        parser.error("no Gemini model: pass --model or set credit_risk.llm.GEMINI_MODEL (pending decision)")
+    # Checked before the prompt and the data are loaded, so a typo fails at once.
+    if not args.model:
+        parser.error(f"the Gemini model name is empty (D-21 uses {GEMINI_MODEL})")
     try:
         check_cutoff(args.cutoff)
-    except CutoffNotSetError as err:
+    except ValueError as err:
         parser.error(str(err))
     system_prompt = load_system_prompt(args.prompt)
     config = LLMConfig(model=args.model, max_attempts=args.max_attempts)

@@ -14,8 +14,8 @@ Their descriptions are ``tools.TOOL_DESCRIPTIONS``, the same texts Gemini sees (
   with a clear message (``ToolError``); mcp hides the text of any other exception.
 - Transport: stdio. Nothing may be printed to stdout, which carries the protocol; the loaders
   print nothing, and mcp logs to stderr.
-- The PD cutoff is ``tools.DECISION_CUTOFF`` (pending decision); until it is set,
-  score_applicant returns a tool error that says so, and explain_decision still works.
+- The PD cutoff is ``tools.DECISION_CUTOFF`` (0.10, D-20). Tools built with ``cutoff=None``
+  make score_applicant return a tool error that says so, while explain_decision still works.
 
 Usage: ``uv run python -m credit_risk.mcp_server`` (see docs/claude_desktop.md).
 """

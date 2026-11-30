@@ -111,7 +111,8 @@ MissingDebt = Literal["nan", "zero"]
 
 @dataclass(frozen=True)
 class BureauOptions:
-    """How the bureau features are treated before LightGBM (Stage 3; pending decision).
+    """How the bureau features are treated before LightGBM (Stage 3; the experiment uses the
+    values as the SQL returns them, D-19).
 
     - ``no_history``: the four features of applicants without bureau records (has_bureau = 0):
       "nan" leaves them missing, "zero" sets them to 0 (no credits, no overdue, no debt).

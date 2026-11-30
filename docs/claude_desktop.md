@@ -56,9 +56,9 @@ be under `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\`). Add the
 4. Expected now:
    - `explain_decision` returns the PD and five factors, with `AFFORDABILITY` as one factor
      holding six members;
-   - `score_applicant` returns the error "the PD cutoff is not set ..." until
-     `DECISION_CUTOFF` in `src/credit_risk/tools.py` is set (pending decision). Restart
-     Claude Desktop after setting it.
+   - `score_applicant` returns `{pd, decision, cutoff}` with `cutoff` = 0.10
+     (`DECISION_CUTOFF` in `src/credit_risk/tools.py`, D-20): `approve` when PD < 0.10.
+     Restart Claude Desktop after changing it.
    - An id outside the valid part returns "SK_ID_CURR ... is not among the ... applicants".
 5. The first call takes a few seconds: the server loads the model and the valid applicants
    then, not at start.

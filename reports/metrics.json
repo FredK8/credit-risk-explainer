@@ -1019,7 +1019,7 @@
       "n_rows": 46127,
       "n_defaults": 3724
     },
-    "note": "Stage 3: D-14 settings, split and roles plus the sql/bureau_features.sql features and has_bureau; bureau options provisional (pending decision)",
+    "note": "Stage 3: D-14 settings, split and roles plus the sql/bureau_features.sql features and has_bureau; bureau values as the SQL returns them (D-19); the bureau model is not adopted, the D-14 model stays (D-19)",
     "gini_minus_lightgbm": 0.0034799966654162073,
     "bureau": {
       "sql": "sql/bureau_features.sql",

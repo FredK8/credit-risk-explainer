@@ -325,21 +325,21 @@ class TestRetry:
 
 
 class TestCli:
-    def test_refuses_without_a_model(self, capsys: pytest.CaptureFixture[str]) -> None:
+    def test_refuses_an_empty_model(self, capsys: pytest.CaptureFixture[str]) -> None:
         with pytest.raises(SystemExit):
-            main(["100002", "--cutoff", "0.1"])
-        assert "no Gemini model" in capsys.readouterr().err
+            main(["100002", "--model", ""])
+        assert "model name is empty" in capsys.readouterr().err
 
-    def test_refuses_without_a_cutoff(self, capsys: pytest.CaptureFixture[str]) -> None:
+    def test_refuses_a_cutoff_outside_zero_one(self, capsys: pytest.CaptureFixture[str]) -> None:
         with pytest.raises(SystemExit):
-            main(["100002", "--model", "gemini-test"])
-        assert "cutoff is not set" in capsys.readouterr().err
+            main(["100002", "--cutoff", "1.5"])
+        assert "strictly between 0 and 1" in capsys.readouterr().err
 
-    def test_refuses_a_stub_prompt_before_loading_data(self, tmp_path: Path) -> None:
+    def test_defaults_pass_and_a_stub_prompt_is_refused_before_loading_data(self, tmp_path: Path) -> None:
         stub = tmp_path / "system.md"
         stub.write_text("TODO (Andrew)", encoding="utf-8")
         with pytest.raises(ValueError, match="stub"):
-            main(["100002", "--model", "gemini-test", "--cutoff", "0.1", "--prompt", str(stub)])
+            main(["100002", "--prompt", str(stub)])
 
     def test_make_client_without_a_key_raises(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -189,17 +189,18 @@ LIGHTGBM_NO_RATIOS = LightGBMExperiment(
     note="D-04 check: LightGBM without CREDIT_TO_INCOME and ANNUITY_TO_INCOME",
 )
 LIGHTGBM_EXPERIMENTS: tuple[LightGBMExperiment, ...] = (LIGHTGBM, LIGHTGBM_NO_RATIOS)
-# Pending decision (docs/queue.md): how missing and negative bureau values are treated. The
-# first run uses the values exactly as the SQL returns them: missing for applicants without
-# bureau records (has_bureau = 0 tells them apart), negative and missing debts kept. LightGBM
-# splits on NaN natively (D-13), so this needs no extra rule.
+# D-19: the experiment uses the values exactly as the SQL returns them: missing for applicants
+# without bureau records (has_bureau = 0 tells them apart), negative and missing debts kept,
+# because each recoding merges groups with different default rates. LightGBM splits on NaN
+# natively (D-13), so this needs no extra rule. The model itself stays the D-14 one.
 BUREAU_AS_RETURNED = BureauOptions(no_history="nan", negative_debt="keep", missing_debt="nan")
 LIGHTGBM_WITH_BUREAU = LightGBMExperiment(
     "lightgbm_with_bureau",
     bureau=BUREAU_AS_RETURNED,
     note=(
         "Stage 3: D-14 settings, split and roles plus the sql/bureau_features.sql features and "
-        "has_bureau; bureau options provisional (pending decision)"
+        "has_bureau; bureau values as the SQL returns them (D-19); the bureau model is not "
+        "adopted, the D-14 model stays (D-19)"
     ),
 )
 
