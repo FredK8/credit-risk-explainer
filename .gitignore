@@ -188,3 +188,7 @@ reports/figures/private/
 *.env
 .env.*
 !.env.example
+
+.claude/settings.local.json
+docs/queue.md
+eval/cache/
