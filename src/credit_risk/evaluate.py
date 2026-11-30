@@ -14,13 +14,15 @@ Everything here is stateless, so it is plain functions (CLAUDE.md). Each functio
   ``plot_ks_panels`` (one panel per model) compare models in the same style.
 - ``metric_summary`` bundles all metrics for one set of predictions, and
   ``update_metrics_json`` writes such results into reports/metrics.json.
+- ``paired_bootstrap`` compares two models on the same applicants: the difference of each
+  metric with a bootstrap confidence interval over those applicants.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -42,7 +44,13 @@ FIGURES_DIR = PROJECT_ROOT / "reports" / "figures"
 # cannot be changed in place and carries no float noise (np.arange gives 0.15000000000000002).
 DEFAULT_CUTOFFS: tuple[float, ...] = (0.05, 0.10, 0.15, 0.20, 0.25, 0.30)
 
-# Figure style: the first two slots of a colour-blind-checked categorical palette for the data,
+# A metric as the functions below define it: (labels, scores) -> float.
+Metric = Callable[[npt.ArrayLike, npt.ArrayLike], float]
+# Percentiles of the bootstrap differences that bound a 95% interval. Literals, as for the cutoffs:
+# (1 - 0.95) / 2 * 100 would give 2.5000000000000022.
+_CI_PERCENTILES = (2.5, 97.5)
+
+# Figure style: the first three slots of a colour-blind-checked categorical palette for the data,
 # neutral inks for text, a recessive grid and axes.
 _SERIES_1 = "#257de0"  # blue
 _SERIES_2 = "#f47230"  # orange; below 3:1 contrast on white, so its line also gets a text label
@@ -114,6 +122,63 @@ def metric_summary(y_true: npt.ArrayLike, pd_score: npt.ArrayLike) -> dict[str, 
         "n_rows": int(labels.size),
         "n_defaults": int(labels.sum()),
     }
+
+
+def paired_bootstrap(
+    y_true: npt.ArrayLike,
+    score_a: npt.ArrayLike,
+    score_b: npt.ArrayLike,
+    metrics: Mapping[str, Metric],
+    *,
+    n_resamples: int = 2000,
+    seed: int = 42,
+    stratified: bool = True,
+) -> dict[str, dict[str, float]]:
+    """Paired bootstrap of metric(a) - metric(b) for two models scored on the same applicants.
+
+    Each resample draws applicants with replacement, and both models are measured on the same
+    drawn applicants. Whatever makes an applicant easy or hard affects both models alike and
+    largely cancels out of the difference, so the interval is much narrower than one built
+    from each model's own interval. With ``stratified=True`` defaults and non-defaults are
+    drawn separately, so every resample has the observed number of defaults; PR-AUC and the
+    Brier score depend on the default rate, which then stays fixed. Without stratification a
+    resample may lack a class, and the ranking metrics raise.
+
+    Returns, for each named metric (JSON-ready):
+
+    - ``difference``: metric(a) - metric(b) on all applicants;
+    - ``ci_low`` and ``ci_high``: the 2.5th and 97.5th percentiles of the resampled
+      differences (a 95% percentile interval);
+    - ``share_a_greater``: the share of resamples with a - b > 0. For a metric where lower is
+      better (the Brier score) that is the share where a is worse.
+
+    The interval covers the sampling of these applicants only, not the randomness of training.
+    """
+    labels, a = _check_inputs(y_true, score_a, both_classes=True)
+    _, b = _check_inputs(labels, score_b, both_classes=True)
+    if not metrics:
+        raise ValueError("metrics must name at least one metric")
+    if n_resamples < 1:
+        raise ValueError(f"n_resamples must be at least 1, got {n_resamples}")
+    rng = np.random.default_rng(seed)
+    functions = tuple(metrics.values())
+    differences = np.empty((n_resamples, len(functions)))
+    for resample in range(n_resamples):
+        rows = _resample_rows(labels, rng, stratified=stratified)
+        drawn = labels[rows]
+        for column, metric in enumerate(functions):
+            differences[resample, column] = metric(drawn, a[rows]) - metric(drawn, b[rows])
+
+    result: dict[str, dict[str, float]] = {}
+    for column, (name, metric) in enumerate(metrics.items()):
+        low, high = np.percentile(differences[:, column], _CI_PERCENTILES)
+        result[name] = {
+            "difference": float(metric(labels, a) - metric(labels, b)),
+            "ci_low": float(low),
+            "ci_high": float(high),
+            "share_a_greater": float(np.mean(differences[:, column] > 0)),
+        }
+    return result
 
 
 def update_metrics_json(
@@ -409,6 +474,20 @@ def _check_cutoffs(cutoffs: npt.ArrayLike) -> npt.NDArray[np.float64]:
     if not (np.isfinite(levels) & (levels >= 0) & (levels <= 1)).all():
         raise ValueError("cutoffs must be finite PD levels in [0, 1]")
     return levels
+
+
+def _resample_rows(
+    labels: npt.NDArray[np.int_], rng: np.random.Generator, *, stratified: bool
+) -> npt.NDArray[np.intp]:
+    """Row positions of one bootstrap resample, drawn with replacement, as many as ``labels``.
+
+    Stratified: non-defaults and defaults are drawn separately, each as many times as there
+    are of them, so the resample has exactly the observed number of defaults.
+    """
+    if not stratified:
+        return rng.integers(0, labels.size, size=labels.size)
+    groups = (np.flatnonzero(labels == 0), np.flatnonzero(labels == 1))
+    return np.concatenate([rng.choice(group, size=group.size, replace=True) for group in groups])
 
 
 def _cumulative_shares(

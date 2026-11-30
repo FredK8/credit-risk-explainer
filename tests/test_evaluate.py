@@ -18,11 +18,13 @@ from scipy.stats import ks_2samp
 
 from credit_risk.evaluate import (
     _cumulative_shares,
+    _resample_rows,
     brier,
     cutoff_table,
     gini,
     ks_statistic,
     metric_summary,
+    paired_bootstrap,
     plot_ks,
     plot_ks_panels,
     plot_reliability_curve,
@@ -426,3 +428,89 @@ def test_update_metrics_json_rejects_nan_and_leaves_the_file_intact(tmp_path: Pa
     with pytest.raises(ValueError):
         update_metrics_json(path, {"model_b": {"gini": float("nan")}})
     assert json.loads(path.read_text(encoding="utf-8")) == {"model_a": {"gini": 0.5}}
+
+
+# --- paired_bootstrap ---
+
+ALL_METRICS: dict[str, Metric] = {"gini": gini, "ks": ks_statistic, "pr_auc": pr_auc, "brier": brier}
+
+
+@pytest.fixture
+def bootstrap_data() -> ToyData:
+    """400 made-up applicants with about 10% defaults and a calibrated PD."""
+    rng = np.random.default_rng(7)
+    pd_score = rng.uniform(0.0, 0.2, size=400)
+    return rng.binomial(1, pd_score), pd_score
+
+
+def test_identical_scores_give_a_zero_difference(bootstrap_data: ToyData) -> None:
+    y, pd_score = bootstrap_data
+    result = paired_bootstrap(y, pd_score, pd_score.copy(), ALL_METRICS, n_resamples=100)
+    for name in ALL_METRICS:
+        assert result[name] == {
+            "difference": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "share_a_greater": 0.0,
+        }, name
+
+
+def test_perfect_against_random_gives_an_interval_above_zero(bootstrap_data: ToyData) -> None:
+    y, _ = bootstrap_data
+    perfect = np.where(y == 1, 0.9, 0.1)  # every default above every non-default
+    random = np.random.default_rng(3).uniform(size=y.size)
+    result = paired_bootstrap(y, perfect, random, {"gini": gini, "ks": ks_statistic}, n_resamples=200)
+    for name in ("gini", "ks"):
+        assert result[name]["ci_low"] > 0
+        assert result[name]["ci_low"] <= result[name]["difference"] <= result[name]["ci_high"]
+        assert result[name]["share_a_greater"] == 1.0
+
+
+def test_the_same_seed_gives_the_same_result(bootstrap_data: ToyData) -> None:
+    y, pd_score = bootstrap_data
+    other = np.sqrt(pd_score)
+    first = paired_bootstrap(y, pd_score, other, ALL_METRICS, n_resamples=50, seed=42)
+    assert first == paired_bootstrap(y, pd_score, other, ALL_METRICS, n_resamples=50, seed=42)
+    assert first != paired_bootstrap(y, pd_score, other, ALL_METRICS, n_resamples=50, seed=7)
+
+
+def test_result_is_json_ready(bootstrap_data: ToyData) -> None:
+    y, pd_score = bootstrap_data
+    result = paired_bootstrap(y, pd_score, pd_score / 2, ALL_METRICS, n_resamples=20)
+    json.dumps(result, allow_nan=False)
+    assert list(result) == list(ALL_METRICS)
+
+
+def test_stratified_resamples_keep_the_number_of_defaults() -> None:
+    labels = np.array([0] * 90 + [1] * 10)
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        rows = _resample_rows(labels, rng, stratified=True)
+        assert rows.size == 100
+        assert labels[rows].sum() == 10
+    # Without stratification the number of defaults varies between resamples.
+    counts = {int(labels[_resample_rows(labels, rng, stratified=False)].sum()) for _ in range(20)}
+    assert len(counts) > 1
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        pytest.param({"metrics": {}}, "at least one metric", id="no-metrics"),
+        pytest.param({"n_resamples": 0}, "at least 1", id="zero-resamples"),
+        pytest.param({"score_b": [0.1, 0.2]}, "same non-zero length", id="wrong-length"),
+    ],
+)
+def test_paired_bootstrap_rejects_bad_input(
+    bootstrap_data: ToyData, kwargs: dict[str, Any], message: str
+) -> None:
+    y, pd_score = bootstrap_data
+    arguments: dict[str, Any] = {
+        "y_true": y,
+        "score_a": pd_score,
+        "score_b": pd_score,
+        "metrics": {"gini": gini},
+        "n_resamples": 5,
+    }
+    with pytest.raises(ValueError, match=message):
+        paired_bootstrap(**{**arguments, **kwargs})

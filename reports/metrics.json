@@ -275,5 +275,78 @@
     },
     "n_isotonic_steps": 60,
     "gini_minus_baseline": 0.01051883932071851
+  },
+  "comparisons": {
+    "method": {
+      "type": "paired bootstrap",
+      "rows": "split.valid",
+      "n_resamples": 2000,
+      "seed": 42,
+      "stratified": true,
+      "interval": "95% percentile",
+      "difference": "metric(a) - metric(b)",
+      "direction": "higher is better for gini, ks and pr_auc; lower is better for brier",
+      "covers": "sampling of the valid rows only, not the randomness of training"
+    },
+    "lightgbm_vs_logreg_baseline": {
+      "a": "lightgbm",
+      "b": "logreg_baseline",
+      "metrics": {
+        "gini": {
+          "difference": 0.012224894003988407,
+          "ci_low": 0.00528876666839011,
+          "ci_high": 0.01959737201933277,
+          "share_a_greater": 1.0
+        },
+        "ks": {
+          "difference": 0.007907090810635897,
+          "ci_low": -0.00238594645647678,
+          "ci_high": 0.017440430890058492,
+          "share_a_greater": 0.9335
+        },
+        "pr_auc": {
+          "difference": 0.011636384335991984,
+          "ci_low": 0.005563302272579481,
+          "ci_high": 0.01837557273557701,
+          "share_a_greater": 1.0
+        },
+        "brier": {
+          "difference": -0.0005043105172432838,
+          "ci_low": -0.000754777396425203,
+          "ci_high": -0.0002745663079096655,
+          "share_a_greater": 0.0
+        }
+      }
+    },
+    "lightgbm_vs_lightgbm_no_ratios": {
+      "a": "lightgbm",
+      "b": "lightgbm_no_ratios",
+      "metrics": {
+        "gini": {
+          "difference": -0.002679547150173489,
+          "ci_low": -0.006574043587648198,
+          "ci_high": 0.0011436470419767138,
+          "share_a_greater": 0.0845
+        },
+        "ks": {
+          "difference": 0.0007140071990427432,
+          "ci_low": -0.006617927153533952,
+          "ci_high": 0.0071435216087932536,
+          "share_a_greater": 0.5285
+        },
+        "pr_auc": {
+          "difference": 0.0016727041704473478,
+          "ci_low": -0.0017224132313965336,
+          "ci_high": 0.004940345807465455,
+          "share_a_greater": 0.8295
+        },
+        "brier": {
+          "difference": -2.357159931846986e-05,
+          "ci_low": -0.0001488105769688358,
+          "ci_high": 0.00010321999426214503,
+          "share_a_greater": 0.3535
+        }
+      }
+    }
   }
 }

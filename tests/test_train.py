@@ -22,6 +22,7 @@ from credit_risk.train import (
     Experiment,
     build_model,
     calibration_result,
+    comparisons_entry,
     features_and_target,
     fit_calibrator,
     fit_lightgbm,
@@ -353,3 +354,27 @@ def test_train_roles_entry() -> None:
         "decision": "D-11",
     }
     assert [entry[role]["n_rows"] for role in ("fit", "early_stopping", "calibration")] == [8, 1, 1]
+
+
+def test_comparisons_entry_covers_both_pairs_and_all_metrics() -> None:
+    rng = np.random.default_rng(5)
+    pd_score = rng.uniform(0.0, 0.3, size=300)
+    y = rng.binomial(1, pd_score)
+    valid_pd = {
+        "lightgbm": pd_score,
+        "logreg_baseline": np.clip(pd_score + rng.normal(0, 0.05, 300), 0, 1),
+        "lightgbm_no_ratios": pd_score / 2,
+    }
+    entry = comparisons_entry(y, valid_pd, n_resamples=20)
+    json.dumps(entry, allow_nan=False)
+    assert entry["method"]["rows"] == "split.valid"
+    assert entry["method"]["n_resamples"] == 20
+    assert "not the randomness of training" in entry["method"]["covers"]
+    assert set(entry) == {"method", "lightgbm_vs_logreg_baseline", "lightgbm_vs_lightgbm_no_ratios"}
+    for pair in ("lightgbm_vs_logreg_baseline", "lightgbm_vs_lightgbm_no_ratios"):
+        assert list(entry[pair]["metrics"]) == ["gini", "ks", "pr_auc", "brier"]
+    # Halving every PD keeps the ranking, so only the Brier score can differ.
+    ranking = entry["lightgbm_vs_lightgbm_no_ratios"]["metrics"]
+    for metric in ("gini", "ks", "pr_auc"):
+        assert ranking[metric]["difference"] == pytest.approx(0.0, abs=1e-12)
+    assert ranking["brier"]["difference"] != 0.0

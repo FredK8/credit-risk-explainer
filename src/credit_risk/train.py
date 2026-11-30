@@ -14,6 +14,10 @@ for it. Rows used by each step:
 - calibrators: the ``calibration`` role (10%);
 - every reported metric and figure: the D-05 valid part, on which nothing is fitted.
 
+A paired bootstrap on the valid PDs then compares lightgbm with logreg_baseline and with
+lightgbm_no_ratios ("comparisons" in metrics.json). Its intervals cover the sampling of the valid
+rows only, not the randomness of training.
+
 Only the train and valid parts are loaded; the test part is not touched before Stage 8.
 
 Usage: ``uv run python -m credit_risk.train`` (after ``python -m credit_risk.split``) writes
@@ -50,10 +54,15 @@ from credit_risk.data import (
 from credit_risk.evaluate import (
     FIGURES_DIR,
     METRICS_PATH,
+    Metric,
     brier,
+    gini,
+    ks_statistic,
     metric_summary,
+    paired_bootstrap,
     plot_ks_panels,
     plot_reliability_curves,
+    pr_auc,
     update_metrics_json,
 )
 from credit_risk.features import (
@@ -146,14 +155,22 @@ class LightGBMExperiment:
 
 
 LIGHTGBM = LightGBMExperiment("lightgbm")
-LIGHTGBM_EXPERIMENTS: tuple[LightGBMExperiment, ...] = (
-    LIGHTGBM,
-    LightGBMExperiment(
-        "lightgbm_no_ratios",
-        with_ratios=False,
-        note="D-04 check: LightGBM without CREDIT_TO_INCOME and ANNUITY_TO_INCOME",
-    ),
+LIGHTGBM_NO_RATIOS = LightGBMExperiment(
+    "lightgbm_no_ratios",
+    with_ratios=False,
+    note="D-04 check: LightGBM without CREDIT_TO_INCOME and ANNUITY_TO_INCOME",
 )
+LIGHTGBM_EXPERIMENTS: tuple[LightGBMExperiment, ...] = (LIGHTGBM, LIGHTGBM_NO_RATIOS)
+
+# Paired bootstrap on valid: the model pairs (a, b), the metrics of a - b, and the resamples.
+COMPARISONS: tuple[tuple[str, str], ...] = (
+    (LIGHTGBM.name, BASELINE.name),
+    (LIGHTGBM.name, LIGHTGBM_NO_RATIOS.name),
+)
+COMPARISON_METRICS: Mapping[str, Metric] = MappingProxyType(
+    {"gini": gini, "ks": ks_statistic, "pr_auc": pr_auc, "brier": brier}
+)
+BOOTSTRAP_RESAMPLES = 2000
 
 
 def build_model(experiment: Experiment) -> Pipeline:
@@ -372,6 +389,44 @@ def train_roles_entry(roles: TrainRoles, train_rows: pd.DataFrame) -> dict[str, 
     }
 
 
+def comparisons_entry(
+    y_valid: npt.ArrayLike,
+    valid_pd: Mapping[str, npt.ArrayLike],
+    *,
+    n_resamples: int = BOOTSTRAP_RESAMPLES,
+) -> dict[str, Any]:
+    """Paired bootstrap of every pair in COMPARISONS on the valid PDs, for metrics.json."""
+    return {
+        "method": {
+            "type": "paired bootstrap",
+            "rows": "split.valid",
+            "n_resamples": n_resamples,
+            "seed": SEED,
+            "stratified": True,
+            "interval": "95% percentile",
+            "difference": "metric(a) - metric(b)",
+            "direction": "higher is better for gini, ks and pr_auc; lower is better for brier",
+            "covers": "sampling of the valid rows only, not the randomness of training",
+        },
+        **{
+            f"{a}_vs_{b}": {
+                "a": a,
+                "b": b,
+                "metrics": paired_bootstrap(
+                    y_valid,
+                    valid_pd[a],
+                    valid_pd[b],
+                    COMPARISON_METRICS,
+                    n_resamples=n_resamples,
+                    seed=SEED,
+                    stratified=True,
+                ),
+            }
+            for a, b in COMPARISONS
+        },
+    }
+
+
 def main() -> None:
     """Fit the Stage 1 and Stage 2 models, write their validation metrics and the figures;
     print aggregates only."""
@@ -403,14 +458,18 @@ def main() -> None:
             },
         }
     )
-    results["lightgbm_no_ratios"]["gini_minus_lightgbm"] = gini_delta(
-        results, "lightgbm_no_ratios", LIGHTGBM.name
+    results[LIGHTGBM_NO_RATIOS.name]["gini_minus_lightgbm"] = gini_delta(
+        results, LIGHTGBM_NO_RATIOS.name, LIGHTGBM.name
     )
-    update_metrics_json(METRICS_PATH, {"train_roles": train_roles_entry(roles, train_rows), **results})
 
     x_valid, y_valid = features_and_target(valid_rows)
     models: dict[str, Classifier] = {BASELINE.name: logreg[BASELINE.name], **lightgbm, **calibrated}
     valid_pd = {name: predict_pd(model, x_valid) for name, model in models.items()}
+    comparisons = comparisons_entry(y_valid, valid_pd)
+    update_metrics_json(
+        METRICS_PATH,
+        {"train_roles": train_roles_entry(roles, train_rows), **results, "comparisons": comparisons},
+    )
     figures = (
         plot_reliability_curves(
             y_valid,
@@ -434,13 +493,14 @@ def main() -> None:
             title="LightGBM calibration on valid",
         ),
     )
-    _print_report(roles, train_rows, results, figures)
+    _print_report(roles, train_rows, results, comparisons, figures)
 
 
 def _print_report(
     roles: TrainRoles,
     train_rows: pd.DataFrame,
     results: Mapping[str, Mapping[str, Any]],
+    comparisons: Mapping[str, Any],
     figures: tuple[Path, ...],
 ) -> None:
     for role, counts in role_summary(roles, train_rows).items():
@@ -454,6 +514,13 @@ def _print_report(
         )
     for experiment in LIGHTGBM_EXPERIMENTS:
         print(f"{experiment.name}: best iteration {results[experiment.name]['best_iteration']}")
+    print("paired bootstrap on valid (a - b, 95% CI, share a - b > 0):")
+    for a, b in COMPARISONS:
+        for metric, c in comparisons[f"{a}_vs_{b}"]["metrics"].items():
+            print(
+                f"  {a} - {b:<19} {metric:<7} {c['difference']:+.4f} "
+                f"[{c['ci_low']:+.4f}, {c['ci_high']:+.4f}]  {c['share_a_greater']:.3f}"
+            )
     print(f"metrics -> {METRICS_PATH.relative_to(PROJECT_ROOT)}")
     for figure in figures:
         print(f"figure  -> {figure.relative_to(PROJECT_ROOT)}")
