@@ -224,7 +224,7 @@ Entries are added only after Andrew decides. Append each new entry at the end of
 - Choice (Andrew): 0.10
 - Why:
   - On valid (D-14 model), 0.10 approves 75.3% of applicants with a bad rate of 4.6% among the approved, against 8.07% overall, and rejects 57.6% of the defaulters. A 0.08 cutoff rejects more defaulters (66.5%) but approves 67.7%, turning away about one applicant in three for a bad rate of 4.0%.
-  - Break-even view: a good loan earns the margin m and a defaulted one loses LGD, so a loan pays off when (1 - PD) * m > PD * LGD, that is PD < m / (m + LGD). A 0.10 cutoff corresponds to m = LGD / 9, for example a 5% margin at a 45% LGD. The data has no prices and the project does not model LGD, so these numbers are assumptions, not estimates; a lender would set the cutoff from its own margin and LGD.
+  - Break-even view: a good loan earns the margin m and a defaulted one loses LGD, so a loan pays off when (1 - PD) *m > PD* LGD, that is PD < m / (m + LGD). A 0.10 cutoff corresponds to m = LGD / 9, for example a 5% margin at a 45% LGD. The data has no prices and the project does not model LGD, so these numbers are assumptions, not estimates; a lender would set the cutoff from its own margin and LGD.
   - The cutoff changes no model metric. It sets the decision returned by score_applicant and by the LLM, and the "near the cutoff" stratum of the eval sample.
   - It was chosen on valid; the test part stays untouched (D-05).
   - Limitation: one PD cutoff ignores loan size (EAD); a real policy would compare expected profit loan by loan.
@@ -253,3 +253,18 @@ Entries are added only after Andrew decides. Append each new entry at the end of
   - If test differs from valid by more than the intervals allow, the difference is reported and discussed in the README; it is not fixed by changing the model or the cutoff.
   - Limitation: one random split of one period, so this is not an out-of-time test (README, Limitations).
 - Effect on metrics, if measured: D-14 model on test (46,127 rows): ROC-AUC 0.7577 [0.7500, 0.7657], Gini 0.5154 [0.5000, 0.5313], KS 0.3893 [0.3778, 0.4070], PR-AUC 0.2386 [0.2275, 0.2511], Brier 0.06806 [0.06752, 0.06860]; mean PD 0.0802 vs observed 0.0807. Cutoff 0.10 on test: approval rate 75.3%, bad rate among approved 4.4%, share of defaulters rejected 59.0%. Paired vs logreg_baseline on test: Gini +0.0218 [+0.0153, +0.0288], KS +0.0181 [+0.0089, +0.0289], PR-AUC +0.0137 [+0.0076, +0.0201], Brier -0.00054 [-0.00079, -0.00029]. Only the valid KS of the D-14 model (0.3736) lies outside its test interval, below it; the model and the cutoff were not changed after the run.
+
+### D-23 · Pre-registered criteria for the explanation eval · 2026-12-28
+
+- Options considered: valid JSON 0.90 or 0.95; top-3 recall 0.80 or 0.90; hallucinated factors 0.00 or 0.02; group members allowed or not; near band 0.01 or 0.02
+- Choice (Andrew): valid JSON >= 0.95; top-3 recall >= 0.90; hallucinated factors <= 0.00; group members: no; low quantile 0.20, high quantile 0.80, near band 0.02
+- Hypothesis for prompt B: B = A plus one example answer; I expect top-3 recall to rise by at least 0.05 with no hallucinated factors. Otherwise prompt A stays.
+- Why- Why:
+  - Hallucinated factors, 0.00: imagine being refused a loan and given a reason the model never used. I don't want that to happen even once, so the limit is zero. I also know that a clean run on 30 people is not a guarantee: the real rate could still be as high as about 10% (rule of three).
+  - Top-3 recall, 0.90: I want the LLM to say what really drove the decision, and in which direction. It can slip now and then: forgetting a factor is annoying, making one up is a lie. That is why I allow nine misses out of 90 here and none above. A broken answer costs three of the nine.
+  - Valid JSON, 0.95: the LLM gets three tries to fill in the form correctly. If it still fails for more than one person in 30, I would not rely on it. This says nothing about honesty, though: a perfectly formatted answer can still be wrong.
+  - Group members, no: a big loan pushes the risk up, an expensive purchase often pulls it back down, and about 64% of the group's effect cancels out (D-18). Saying "it's because of the loan amount" tells only half the story, so the LLM has to talk about AFFORDABILITY as a whole.
+  - Sample: easy cases alone would prove little. So I take ten people the model clearly likes, ten it clearly doesn't, and ten close to the 0.10 cutoff, where a tiny change in PD flips the answer. Those last ten need a good explanation the most.
+
+- Limitation: 30 applicants, one answer = 3.3 p.p., so small differences between A and B prove nothing.
+- Effect on metrics, if measured: none yet
