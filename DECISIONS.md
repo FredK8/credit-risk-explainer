@@ -258,7 +258,7 @@ Entries are added only after Andrew decides. Append each new entry at the end of
 
 - Options considered: valid JSON 0.90 or 0.95; top-3 recall 0.80 or 0.90; hallucinated factors 0.00 or 0.02; group members allowed or not; near band 0.01 or 0.02
 - Choice (Andrew): valid JSON >= 0.95; top-3 recall >= 0.90; hallucinated factors <= 0.00; group members: no; low quantile 0.20, high quantile 0.80, near band 0.02
-- Hypothesis for prompt B:B = A plus one example answer; I expect top-3 recall to rise by at least 0.05 with no hallucinated factors. Otherwise prompt A stays. If A already scores above 0.95, a gain of 0.05 is impossible, so the comparison is inconclusive and A stays as the simpler prompt. If neither prompt passes, that is the result; a revised prompt needs a new sample.
+- Hypothesis for prompt B: B = A plus one example answer; I expect top-3 recall to rise by at least 0.05 with no hallucinated factors. Otherwise prompt A stays. If A already scores above 0.95, a gain of 0.05 is impossible, so the comparison is inconclusive and A stays as the simpler prompt. If neither prompt passes, that is the result; a revised prompt needs a new sample.
 - Why:
   - Hallucinated factors, 0.00: imagine being refused a loan and given a reason the model never used. I don't want that to happen even once, so the limit is zero. I also know that a clean run on 30 people is not a guarantee: the real rate could still be as high as about 10% (rule of three).
   - Top-3 recall, 0.90: I want the LLM to say what really drove the decision, and in which direction. It can slip now and then: forgetting a factor is annoying, making one up is a lie. That is why I allow nine misses out of 90 here and none above. A broken answer costs three of the nine.
